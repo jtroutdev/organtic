@@ -944,3 +944,95 @@ test("sibling import folders whose names start alike are told apart in the previ
   await fs.access(path.join(dir, "Arrival"));
   await fs.access(path.join(dir, "Arrival 2"));
 });
+
+test("removing several groups, and a batch that renames no folder, each send one update", async (t) => {
+  const { session, states, group } = await setup(t, [
+    "Severance.S01E01.mkv",
+    "Severance.S01E09.mkv",
+    "Arrival.2016.mkv",
+    "Solaris.mkv",
+  ]);
+  const keys = session.state().groups.map((item) => item.key);
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  // Removing a list is one change: one update, carrying the new order and nothing to describe.
+  const solaris = group("Solaris").key;
+  states.length = 0;
+  session.remove([solaris, "not a group"]);
+  await settle();
+  // A copy, not `states` itself: asserting on the variable narrows its type for the rest.
+  assert.deepEqual(states.slice(), [
+    { groups: [], order: keys.filter((key) => key !== solaris), lookups: null },
+  ]);
+  // A list with nothing in the queue in it changes nothing, so no update goes out.
+  states.length = 0;
+  session.remove(["not a group"]);
+  session.remove([]);
+  await settle();
+  // Not deepEqual against []: that would narrow `states` to never[] for the rest of the test.
+  assert.equal(states.length, 0);
+
+  // Applying a batch that renames no folder describes only the groups that lost files:
+  // the queue's paths did not move, so the rest keep the descriptions the window holds.
+  session.confirm(group("Arrival").key);
+  await settle();
+  states.length = 0;
+  const preview = await session.preview();
+  const applied = await session.apply(preview.id);
+  assert.deepEqual(applied.renamed, []);
+  await settle();
+  assert.deepEqual(
+    states.map((state) => state.groups.map((item) => item.parsedTitle)),
+    [[]],
+  );
+  assert.deepEqual(
+    session.state().groups.map((item) => [item.parsedTitle, item.status]),
+    [["Severance", "suggested"]],
+  );
+});
+
+test("a file's group is found from the index after merges, splits and removals", async (t) => {
+  const { session, group } = await setup(t, [
+    "Severance.S01E01.mkv",
+    "Severence.S01E02.mkv",
+    "Solaris.mkv",
+  ]);
+  const severance = group("Severance").key;
+  const moved = group("Severence").files[0]!.id;
+  await session.moveFiles([moved], severance);
+
+  // Excluding the moved file must mark its new group, not the one it came from.
+  session.exclude(moved, true);
+  const held = () => session.state().groups.find((g) => g.key === severance)!;
+  assert.deepEqual(
+    held().files.map((file) => [file.label, file.excluded]),
+    [["S01E01", false], ["S01E02", true]],
+  );
+  session.exclude(moved, false);
+  assert.equal(held().files[1]!.excluded, false);
+
+  // And correcting its numbers must renumber it inside that group.
+  await session.setEpisode(moved, { season: 2, episode: 5, episodeEnd: null });
+  assert.equal(held().files[1]!.label, "S02E05");
+
+  // Split it back out: the index follows it into the group of its own.
+  const split = await session.moveFiles([moved], null);
+  assert.notEqual(split, severance);
+  session.exclude(moved, true);
+  assert.equal(
+    session.state().groups.find((g) => g.key === split)!.files[0]!.excluded,
+    true,
+  );
+
+  // A removed group takes its files out of the index, so nothing claims them after.
+  const solaris = group("Solaris");
+  const dropped = solaris.files[0]!.id;
+  session.remove(solaris.key);
+  session.exclude(dropped, true);
+  assert.equal(session.state().groups.some((g) => g.key === solaris.key), false);
+  await assert.rejects(
+    session.setEpisode(dropped, { season: 1, episode: 1, episodeEnd: null }),
+    /no longer in the queue/,
+  );
+  await assert.rejects(session.moveFiles([dropped], split), /no longer in the queue/);
+});
