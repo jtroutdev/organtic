@@ -1,3 +1,5 @@
+import { readTextLimited, ReplyTooLarge } from "./http.ts";
+
 /** Where one Kitsu entry sits in the general catalogues: which show, season, and how far in. */
 export interface AnimeMapping {
   tmdbId?: number;
@@ -274,28 +276,15 @@ export class AnimeMap {
         await response.body?.cancel();
         throw new Error(`HTTP ${response.status}`);
       }
-      const tooLarge = () => new Error("The anime list is larger than expected.");
-      if (Number(response.headers.get("content-length")) > LIMIT) {
-        await response.body?.cancel();
-        throw tooLarge();
-      }
-      // Read as it arrives and stop at the limit, so a server that sends no length, or the
+      // Read as it arrives and stopped at the limit, so a server that sends no length, or the
       // wrong one, cannot make the app hold more than that in memory.
-      const decoder = new TextDecoder();
-      let body = "";
-      let size = 0;
-      const reader = response.body?.getReader();
-      while (reader) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.length;
-        if (size > LIMIT) {
-          await reader.cancel();
-          throw tooLarge();
-        }
-        body += decoder.decode(value, { stream: true });
+      try {
+        return await readTextLimited(response, new URL(address).hostname, LIMIT);
+      } catch (error) {
+        if (error instanceof ReplyTooLarge)
+          throw new Error("The anime list is larger than expected.");
+        throw error;
       }
-      return body + decoder.decode();
     };
     try {
       const [list, exceptions] = await Promise.all([

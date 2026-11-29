@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { commonFolder, isBelow, isInside, relativeTo } from "../core/paths.ts";
+import { commonFolder, isBelow, isInside, parentOf, relativeTo, separatorOf } from "../core/paths.ts";
 
 test("the common folder is the deepest one every path lies in", () => {
   assert.equal(
@@ -61,4 +61,19 @@ test("a path relative to its folder drops the folder and the separator", () => {
   // The sibling keeps its own path rather than being cut at the wrong place.
   assert.equal(relativeTo("/media/Show 2/Empty", "/media/Show"), "media/Show 2/Empty");
   assert.equal(relativeTo("/media/a.mkv", ""), "media/a.mkv");
+});
+
+test("the folder a path is in, and the separator it is written with", () => {
+  assert.deepEqual(
+    ["/media/tv/Show/a.mkv", "C:\\media\\Show\\a.mkv", "/media", "a.mkv", "", "/media/tv/"].map(
+      parentOf,
+    ),
+    ["/media/tv/Show", "C:\\media\\Show", "", "", "", "/media/tv"],
+  );
+  // A name with no folder in it has none, rather than being returned as its own folder.
+  assert.equal(parentOf("Severance.S01E01.mkv"), "");
+  assert.deepEqual(
+    ["C:\\media\\a.mkv", "/media/a.mkv", "a.mkv", "/media\\odd/a.mkv"].map(separatorOf),
+    ["\\", "/", "/", "\\"],
+  );
 });

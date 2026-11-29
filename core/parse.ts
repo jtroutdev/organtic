@@ -112,6 +112,39 @@ const firstNumber = (...groups: (string | undefined)[]) => {
 };
 
 /** Comparison form of a title: case, accents and punctuation removed. */
+/**
+ * What is wrong with a season and episode given by hand: a message per field, empty where the
+ * field is fine. The values may be anything, since the window's request is not trusted; only a
+ * whole number counts, and null means the field was left empty.
+ *
+ * Both the session and the window apply these rules — the session so a bad request is refused,
+ * the window so the wrong number is marked at the field it was typed in.
+ */
+export function episodeNumberErrors(numbers: {
+  season?: unknown;
+  episode?: unknown;
+  episodeEnd?: unknown;
+}): { season: string; episode: string; episodeEnd: string } {
+  const { season = null, episode, episodeEnd = null } = numbers;
+  const whole = (value: unknown, min: number, max: number): value is number =>
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= min &&
+    value <= max;
+  const first = whole(episode, 1, 9999);
+  return {
+    season:
+      season === null || whole(season, 0, 999)
+        ? ""
+        : "Enter a season from 0 to 999, or leave it empty.",
+    episode: first ? "" : "Enter an episode number from 1 to 9999.",
+    episodeEnd:
+      episodeEnd === null || !first || whole(episodeEnd, episode + 1, episode + 20)
+        ? ""
+        : "The last episode must come after the first, at most 20 later.",
+  };
+}
+
 export function normalizeTitle(title: string): string {
   return title
     .normalize("NFKD")
