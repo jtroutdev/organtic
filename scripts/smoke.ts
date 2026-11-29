@@ -130,7 +130,9 @@ try {
       url: string;
       webSocketDebuggerUrl: string;
     }[];
-    return list.find((item) => item.type === "page" && item.url.endsWith("/dist/index.html"));
+    return list.find(
+      (item) => item.type === "page" && item.url === "app://organtic/index.html",
+    );
   });
   const page = await connect(target.webSocketDebuggerUrl);
   await until("the page to load", async () =>
