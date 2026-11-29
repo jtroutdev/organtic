@@ -1,11 +1,11 @@
 // Browser preview: the real queue logic over example files and a canned catalogue.
 // Nothing here reads or renames local files or contacts a metadata source.
 import type { MediaApi } from "../core/api.ts";
-import { renderTemplate } from "../core/naming.ts";
 import { parseMediaPath } from "../core/parse.ts";
+import { createPlan } from "../core/plan.ts";
+import type { PathOps, PlanFs } from "../core/plan.ts";
 import { Providers } from "../core/providers.ts";
 import { Session } from "../core/session.ts";
-import { nameVersions } from "../core/versions.ts";
 import type { Planner } from "../core/session.ts";
 import { DEFAULT_SETTINGS, mergeSettings } from "../core/settings.ts";
 import { commonFolder } from "../core/paths.ts";
@@ -13,11 +13,8 @@ import type {
   BatchChange,
   BatchSummary,
   MediaFile,
-  Operation,
-  Plan,
   QueueUpdate,
   BatchProgress,
-  Selection,
   SourcesState,
 } from "../core/types.ts";
 
@@ -172,6 +169,7 @@ function generatedFiles() {
   return files;
 }
 
+let files: MediaFile[] = [];
 function exampleFiles(): MediaFile[] {
   return [...EXAMPLE_FILES, ...generatedFiles()].map((relative, index) => {
     const path = `${ROOT}/${relative}`;
@@ -186,69 +184,101 @@ function exampleFiles(): MediaFile[] {
   });
 }
 
-/** Plans without a filesystem: every templated folder counts as new, and nothing is moved. */
-const planner: Planner = {
-  async createPlan(selections, options) {
-    const folders = new Map<string, Operation>();
-    const operations: Operation[] = [];
-    const previews: Plan["previews"] = [];
-    const templates = options.templates ?? DEFAULT_SETTINGS.templates;
-    const render = ({ media }: Selection) =>
-      renderTemplate(media.kind === "tv" ? templates.episode : templates.movie, media);
-    const versions = nameVersions(selections, (selection) =>
-      options.organize === false
-        ? `${selection.file.path.slice(0, selection.file.path.lastIndexOf("/"))}/${render(selection).pop()}`
-        : [selection.file.root, ...render(selection)].join("/"),
-    );
-    for (const selection of selections) {
-      const { file, media } = selection;
-      const version = versions.get(selection);
-      const segments = render(selection);
-      const stem = segments.pop()! + (version ? ` - ${version.label}` : "");
-      let folder = file.path.slice(0, file.path.lastIndexOf("/"));
-      if (options.organize !== false) {
-        folder = file.root;
-        for (const segment of segments) {
-          folder += `/${segment}`;
-          folders.set(folder, { type: "mkdir", target: folder });
-        }
-      }
-      const target = `${folder}/${stem}.mkv`;
-      const changes: Plan["previews"][number]["changes"] = [
-        { source: file.path, target, note: version?.note },
-      ];
-      operations.push({
-        type: "move",
-        source: file.path,
-        target,
-        fingerprint: { dev: 0, ino: 0, size: file.size, mtimeMs: 0 },
+/**
+ * The example files as a filesystem the planner can read. Nothing is ever written: the preview
+ * plans with the same `createPlan` the desktop app uses, so what it shows is what the app
+ * would do, options and all.
+ */
+/**
+ * Files beside the videos that the queue never lists but the planner finds: a subtitle, an NFO
+ * already written, a show's own poster. Without them, three of Preview's options would have
+ * nothing to act on and would look as if they did nothing.
+ */
+const SIDECAR_FILES = [
+  "Severance.S01.1080p.WEB-DL-GRP/Severance.S01E01.1080p.WEB-DL-GRP.en.srt",
+  "The Bear/Season 2/06 - fishes.nfo",
+  "The Bear/poster.jpg",
+  "Arrival.2016.1080p.BluRay.x264-GRP/fanart.jpg",
+];
+
+function memoryPlanFs(files: MediaFile[]): PlanFs {
+  const sizes = new Map<string, number>([
+    ...files.map((file): [string, number] => [file.path, file.size]),
+    ...SIDECAR_FILES.map((name): [string, number] => [`${ROOT}/${name}`, 40_000]),
+  ]);
+  const children = new Map<string, Set<string>>();
+  const add = (dir: string, name: string) => {
+    let held = children.get(dir);
+    if (!held) children.set(dir, (held = new Set()));
+    held.add(name);
+  };
+  for (const where0 of sizes.keys()) {
+    let where = where0;
+    for (let parent = posix.dirname(where); parent && parent !== where; parent = posix.dirname(where)) {
+      add(parent, posix.basename(where));
+      where = parent;
+    }
+  }
+  const entry = (dir: string, name: string) => ({
+    name,
+    isDirectory: () => children.has(posix.join(dir, name)),
+  });
+  const missing = (where: string) =>
+    Object.assign(new Error(`ENOENT: no such file or directory, ${where}`), { code: "ENOENT" });
+  return {
+    readdir: ((dir: string, options?: { withFileTypes: true }) => {
+      const held = children.get(dir);
+      if (!held) return Promise.reject(missing(dir));
+      const names = [...held].sort();
+      return Promise.resolve(
+        options?.withFileTypes ? names.map((name) => entry(dir, name)) : names,
+      );
+    }) as PlanFs["readdir"],
+    lstat: (file: string) => {
+      const folder = children.has(file);
+      const size = sizes.get(file);
+      if (!folder && size === undefined) return Promise.reject(missing(file));
+      return Promise.resolve({
+        isFile: () => !folder,
+        isDirectory: () => folder,
+        isSymbolicLink: () => false,
+        dev: 1,
+        ino: 0,
+        size: size ?? 0,
+        mtimeMs: 0,
       });
-      if (options.nfo && !version) {
-        const nfo = `${folder}/${stem}.nfo`;
-        operations.push({ type: "write", target: nfo, content: "" });
-        changes.push({ source: null, target: nfo });
-      }
-      previews.push({ source: file.path, target, title: media.title, changes });
-    }
-    const seen = new Set<string>();
-    const issues: Plan["issues"] = [];
-    for (const op of operations) {
-      if (seen.has(op.target.toLowerCase()))
-        issues.push({
-          target: op.target,
-          message: "Two operations have the same destination.",
-        });
-      seen.add(op.target.toLowerCase());
-    }
-    return {
-      id: crypto.randomUUID(),
-      createdAt: new Date().toISOString(),
-      previews,
-      sourceChecks: [],
-      operations: [...folders.values(), ...operations],
-      errors: issues.map((issue) => issue.message),
-      issues,
-    };
+    },
+  };
+}
+
+/**
+ * Paths here are always written with `/`, and the planner only ever joins names it has made
+ * safe, so this needs none of `node:path`'s handling of `..` or of drive letters.
+ */
+const posix: PathOps = {
+  sep: "/",
+  join: (...parts) => parts.filter(Boolean).join("/").replace(/\/{2,}/g, "/"),
+  dirname: (file) => {
+    const at = file.lastIndexOf("/");
+    return at > 0 ? file.slice(0, at) : at === 0 ? "/" : ".";
+  },
+  basename: (file, suffix) => {
+    const name = file.slice(file.lastIndexOf("/") + 1);
+    return suffix && name !== suffix && name.endsWith(suffix)
+      ? name.slice(0, -suffix.length)
+      : name;
+  },
+  extname: (file) => {
+    const name = file.slice(file.lastIndexOf("/") + 1);
+    const at = name.lastIndexOf(".");
+    return at > 0 ? name.slice(at) : "";
+  },
+};
+
+/** The real planner, over the example files. */
+const planner: Planner = {
+  createPlan(selections, options) {
+    return createPlan(selections, options, { fs: memoryPlanFs(files), path: posix });
   },
   async applyPlan(plan, signal, onProgress) {
     // Nothing is moved here, but the batch takes long enough to watch its progress and stop it.
@@ -357,7 +387,7 @@ const session = new Session({
   defer: (flush) => setTimeout(flush, 16),
 });
 const addExamples = () => session.addFiles({
-    files: exampleFiles(),
+    files: (files = exampleFiles()),
     unread: [
       { path: `${ROOT}/Private`, reason: "Permission was denied" },
       { path: `${ROOT}/Latest.mkv`, reason: "A link to another place; links are not followed" },
