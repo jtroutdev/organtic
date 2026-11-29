@@ -9,7 +9,7 @@ const DEV_CONNECT = "connect-src 'self' ws://127.0.0.1:*";
 export function productionPolicy(html: string): string {
   const found = POLICY.exec(html);
   if (!found) throw new Error("index.html has no content security policy.");
-  const directives = found[2].split(";").map((directive) => directive.trim());
+  const directives = found[2]!.split(";").map((directive) => directive.trim());
   const at = directives.indexOf(DEV_CONNECT);
   if (at === -1)
     throw new Error(`The page's policy no longer has "${DEV_CONNECT}"; update scripts/pagePolicy.ts.`);

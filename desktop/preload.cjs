@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 const invoke =
-  (method) =>
-  (...args) =>
+  (/** @type {string} */ method) =>
+  (/** @type {unknown[]} */ ...args) =>
     ipcRenderer.invoke(`media:${method}`, ...args);
 contextBridge.exposeInMainWorld("organtic", {
   desktop: true,
@@ -40,12 +40,12 @@ contextBridge.exposeInMainWorld("organtic", {
       "stop",
     ].map((method) => [method, invoke(method)]),
   ),
-  onQueue: (listener) =>
+  onQueue: (/** @type {(update: unknown) => void} */ listener) =>
     ipcRenderer.on("media:queue", (_event, update) => listener(update)),
-  onProgress: (listener) =>
+  onProgress: (/** @type {(progress: unknown) => void} */ listener) =>
     ipcRenderer.on("media:progress", (_event, progress) => listener(progress)),
   // Paths come only from real dropped files; the page cannot name a path itself.
-  addDropped: (files) =>
+  addDropped: (/** @type {Iterable<File>} */ files) =>
     invoke("addPaths")(
       Array.from(files, (file) => webUtils.getPathForFile(file)).filter(Boolean),
     ),
