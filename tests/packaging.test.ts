@@ -51,3 +51,23 @@ test("the package ships no node_modules: the interface is bundled, the desktop p
   };
   assert.deepEqual(dependencies ?? {}, {});
 });
+
+test("a release is checked the same way a pull request is", async () => {
+  const [ci, release] = await Promise.all([
+    read(".github/workflows/ci.yml"),
+    read(".github/workflows/release.yml"),
+  ]);
+  // Every command a pull request is gated on has to run before a release is built too.
+  // `package` and `dist` differ by design: one builds an unpacked tree, the other installers.
+  const commands = [...ci.matchAll(/^\s*(?:- )?run: (.+)$/gm)]
+    .map(([, command]) => command!.trim())
+    .filter((command) => command !== "npm run package");
+  assert.ok(commands.length >= 6, "the checks could not be read out of ci.yml");
+  for (const command of commands)
+    assert.ok(
+      release.includes(command),
+      `release.yml does not run "${command}", so a tag could ship past it`,
+    );
+  // And the audit stops the release before anything is built or attested.
+  assert.match(release, /^\s*needs: audit$/m);
+});
