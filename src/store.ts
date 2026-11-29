@@ -100,6 +100,9 @@ export function currentGroup(): QueueGroup | undefined {
   const groups = filtered();
   return groups.find((group) => group.key === store.selected) ?? groups[0];
 }
+/** A candidate's own name, since its position in the list is not stable while a lookup runs. */
+export const idOf = (candidate: { provider: string; id: unknown }) =>
+  `${candidate.provider}-${String(candidate.id)}`;
 export const nameOf = (group: QueueGroup) => {
   const chosen = group.chosen == null ? null : group.candidates[group.chosen];
   return chosen
