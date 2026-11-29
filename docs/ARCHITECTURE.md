@@ -40,7 +40,9 @@ The referenced [FileBot fork's license](https://github.com/mobeigi/filebot/blob/
 | `core/http.ts`        | Reading a reply with a byte limit, so a source cannot decide how much the app holds in memory                |
 | `core/media.ts`       | Supported extensions and NFO serialization                                                                    |
 | `core/types.ts`       | Shared types for files, matches, plans, and journal events                                                    |
-| `core/providers.ts`   | TMDB, TVmaze and Kitsu adapters, and TheTVDB for the titles of anime specials; normalization, episode resolution, bounded memory cache, timeout and 429 retry |
+| `core/catalogueClient.ts` | What every source is asked through: the rate limits, the one-hour answer cache, the TMDB token, one request in flight per address, timeout and 429 retry |
+| `core/tvdb.ts`        | TheTVDB: the key, the sign-in it needs, and a season's listing, for the titles of episodes already numbered as TVDB lists them |
+| `core/providers.ts`   | TMDB, TVmaze and Kitsu adapters: what each is asked, and how its answers become candidates and episodes; normalization and episode resolution |
 | `core/throttle.ts`    | Spaces requests to each host within its limit; a request over the limit waits its turn, a 429 pauses the host  |
 | `core/files.ts`       | Scanning, plan validation, no-replace operations, durable journal events, conservative undo                   |
 | `src/demo.ts`         | Browser preview: the real session over example files and a canned catalogue; no filesystem or network access   |
