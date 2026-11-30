@@ -35,7 +35,8 @@ async function fixture(t: TestContext) {
   const source = path.join(dir, "Arrival.2016.1080p.mkv");
   await fs.writeFile(source, "untouched video bytes");
   const { files } = await scanPaths([source]);
-  return { dir, source, file: files[0], journals: path.join(dir, "journals") };
+  // The scan found exactly the one file this fixture wrote.
+  return { dir, source, file: files[0]!, journals: path.join(dir, "journals") };
 }
 test("renames video and language subtitles, creates metadata, and undoes after restart", async (t) => {
   const f = await fixture(t);
@@ -51,7 +52,7 @@ test("renames video and language subtitles, creates metadata, and undoes after r
     await fs.readFile(path.join(f.dir, "Arrival (2016).mkv"), "utf8"),
     "untouched video bytes",
   );
-  assert.equal((await history(f.journals))[0].status, "complete");
+  assert.equal((await history(f.journals))[0]!.status, "complete");
   await undoBatch(plan.id, f.journals);
   assert.equal(await fs.readFile(f.source, "utf8"), "untouched video bytes");
   assert.equal(
@@ -64,7 +65,7 @@ test("renames video and language subtitles, creates metadata, and undoes after r
   await assert.rejects(fs.stat(path.join(f.dir, "Arrival (2016).nfo")), {
     code: "ENOENT",
   });
-  assert.equal((await history(f.journals))[0].status, "undone");
+  assert.equal((await history(f.journals))[0]!.status, "undone");
 });
 test("existing destinations and duplicate target names block entire batch", async (t) => {
   const f = await fixture(t);
@@ -118,7 +119,7 @@ test("recovers a journal interrupted between link and source removal", async (t)
       "\n",
   );
   await fs.link(f.source, plan.operations[0]!.target);
-  assert.equal((await history(f.journals))[0].status, "interrupted");
+  assert.equal((await history(f.journals))[0]!.status, "interrupted");
   await undoBatch(plan.id, f.journals);
   assert.equal(await fs.readFile(f.source, "utf8"), "untouched video bytes");
   await assert.rejects(fs.stat(plan.operations[0]!.target), { code: "ENOENT" });
@@ -208,7 +209,7 @@ test("recovers an incomplete final journal record without corrupting later event
   await applyPlan(plan, f.journals);
   await fs.appendFile(path.join(f.journals, `${plan.id}.jsonl`), '{"type":');
   await undoBatch(plan.id, f.journals);
-  assert.equal((await history(f.journals))[0].status, "undone");
+  assert.equal((await history(f.journals))[0]!.status, "undone");
   assert.equal(await fs.readFile(f.source, "utf8"), "untouched video bytes");
 });
 test("case-only renames and Unicode-equivalent destinations are blocked", async (t) => {
