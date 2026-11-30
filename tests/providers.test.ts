@@ -33,6 +33,7 @@ test("TVmaze search normalizes data, caches responses, and resolves an episode",
   });
   const input: SearchInput = { provider: "tvmaze", kind: "tv", query: "Show" };
   const [candidate] = await providers.search(input);
+  assert.ok(candidate, "TVmaze returned a candidate");
   await providers.search(input);
   assert.equal(calls.length, 1);
   assert.equal(candidate.overview, "Plot");
@@ -44,7 +45,7 @@ test("TVmaze search normalizes data, caches responses, and resolves an episode",
   assert.equal(resolved.episodeId, 20);
   assert.equal(resolved.tvdbId, 371980);
   assert.equal(resolved.overview, "A & B");
-  assert.match(calls[1], /season=0/);
+  assert.match(calls[1]!, /season=0/);
 });
 test("missing token and transport errors are not empty results", async () => {
   const p = new Providers({
