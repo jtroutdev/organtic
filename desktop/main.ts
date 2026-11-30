@@ -106,8 +106,9 @@ async function start() {
         text: await fs.readFile(animeMapFile, "utf8"),
       }),
       write: async (text) => {
-        await fs.mkdir(userData, { recursive: true });
-        await fs.writeFile(animeMapFile, text);
+        await fs.mkdir(userData, { recursive: true, mode: 0o700 });
+        await fs.writeFile(animeMapFile, text, { mode: 0o600 });
+        await fs.chmod(animeMapFile, 0o600);
       },
     },
   });

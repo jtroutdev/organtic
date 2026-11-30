@@ -157,8 +157,11 @@ export async function registerHandlers(options: HandlerOptions): Promise<void> {
   async function remember(picked: string) {
     lastFolder = path.dirname(picked);
     try {
-      await fs.mkdir(userData, { recursive: true });
-      await fs.writeFile(lastFolderFile, lastFolder);
+      // The folder holds a path from the person's own disk, so only they may read it.
+      await fs.mkdir(userData, { recursive: true, mode: 0o700 });
+      await fs.writeFile(lastFolderFile, lastFolder, { mode: 0o600 });
+      // writeFile sets the mode only when it creates the file; this fixes one written before.
+      await fs.chmod(lastFolderFile, 0o600);
     } catch {
       // Still remembered until the app closes.
     }

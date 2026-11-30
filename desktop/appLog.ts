@@ -11,6 +11,8 @@ export type LogOptions = {
 };
 
 /** The longest single entry kept; anything longer is cut, so one error cannot fill the log. */
+/** Shorter than any token or key a source issues; see `secret`. */
+const SECRET_LENGTH = 8;
 const MAX_ENTRY = 8_000;
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -42,10 +44,15 @@ export class AppLog {
       );
   }
 
-  /** A token or key in use, never to be written. An empty value is ignored. */
+  /**
+   * A token or key in use, never to be written. Only values long enough to be one are taken:
+   * every occurrence of a secret is scrubbed wherever it appears, so a short one such as a
+   * four-digit TVDB PIN would blank parts of dates, paths and stack lines that merely contain
+   * the same digits, and leave a log nobody can read. Nothing writes a PIN to the log.
+   */
   secret(value: string) {
     const trimmed = value.trim();
-    if (trimmed.length >= 4) this.#secrets.add(trimmed);
+    if (trimmed.length >= SECRET_LENGTH) this.#secrets.add(trimmed);
   }
 
   /** The log file's path as the log itself writes it, with the home folder as `~`. */
@@ -73,7 +80,7 @@ export class AppLog {
     if (text.length > MAX_ENTRY) text = `${text.slice(0, MAX_ENTRY)} [cut]`;
     const entry = `${this.#now().toISOString()} ${level} ${text.replace(/\r?\n/g, "\n  ")}\n`;
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
       let size = 0;
       try {
         size = fs.statSync(this.file).size;

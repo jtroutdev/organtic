@@ -210,13 +210,22 @@ test("a token is never written without a keychain", async (t) => {
 
 test("a token or key given through the window is hidden from the log", async (t) => {
   const { call, log, logged } = await setup(t);
-  await call("setToken", "abc123");
-  await assert.rejects(call("setTvdbKey", "offline", "9876"), /Could not reach TVDB/);
+  await call("setToken", "a-token-long-enough-to-be-one");
+  // A key typed into the wrong box and refused is hidden too: it is still a credential.
+  await assert.rejects(
+    call("setTvdbKey", "offline-key-long-enough", "9876"),
+    /Could not reach TVDB/,
+  );
   // Something later fails with the values in its message.
-  log.error("Lookup", new Error("abc123 and offline and 9876 were in a message"));
+  log.error(
+    "Lookup",
+    new Error("a-token-long-enough-to-be-one and offline-key-long-enough and 9876 were in a message"),
+  );
   const text = await logged();
   assert.match(text, /were in a message/);
-  assert.doesNotMatch(text, /abc123|offline|9876/);
+  assert.doesNotMatch(text, /a-token-long|offline-key-long/);
+  // The four-digit PIN is not: see tests/appLog.test.ts for why.
+  assert.match(text, /9876/);
 });
 
 test("a TVDB key that TVDB refuses is not kept", async (t) => {
@@ -239,11 +248,23 @@ test("a picked folder is added and remembered for the next picker", async (t) =>
   answers.openDialog = { canceled: false, filePaths: [media] };
   await call("addFolder");
   assert.equal(session.state().groups.length, 1);
-  assert.equal((await fs.readFile(path.join(userData, LAST_FOLDER_FILE), "utf8")), userData);
+  const remembered = path.join(userData, LAST_FOLDER_FILE);
+  assert.equal(await fs.readFile(remembered, "utf8"), userData);
+  // It holds a path from the person's own disk, so only they may read it.
+  if (process.platform !== "win32") {
+    assert.equal((await fs.stat(remembered)).mode & 0o777, 0o600);
+    assert.equal((await fs.stat(userData)).mode & 0o777, 0o700);
+  }
+  // A file written before this was a concern is corrected the next time it is written.
+  await fs.chmod(remembered, 0o644);
+  answers.openDialog = { canceled: false, filePaths: [media] };
+  await call("addFolder");
+  if (process.platform !== "win32")
+    assert.equal((await fs.stat(remembered)).mode & 0o777, 0o600);
   answers.openDialog = { canceled: true, filePaths: [] };
   await call("addFiles");
-  assert.equal(pickers[1]!.defaultPath, userData);
-  assert.deepEqual(pickers[1]!.properties, ["openFile", "multiSelections"]);
+  assert.equal(pickers.at(-1)!.defaultPath, userData);
+  assert.deepEqual(pickers.at(-1)!.properties, ["openFile", "multiSelections"]);
 });
 
 test("apply needs the preview it was shown, and removing a batch asks first", async (t) => {
