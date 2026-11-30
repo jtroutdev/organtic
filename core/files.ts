@@ -7,7 +7,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { VIDEO_EXTENSIONS } from "./media.ts";
 import { parseMediaPath } from "./parse.ts";
-import { readBytesLimited, ReplyTooLarge } from "./http.ts";
+import { ReplyTooLarge, streamBytesLimited } from "./http.ts";
 import { commonFolder } from "./paths.ts";
 import {
   createPlan as planWith,
@@ -165,10 +165,36 @@ export async function onSameDrive(folder: string, files: string[]) {
 }
 
 /** Saves one image, refusing anything that is not a reasonably sized image; returns its size. */
+/**
+ * What an image really is, from its first bytes. A source's `content-type` is its word for it;
+ * these are the file's own, and they are what the name it is saved under has to agree with.
+ */
+const IMAGE_KINDS: { kind: string; magic: number[]; at8?: number[] }[] = [
+  { kind: "jpeg", magic: [0xff, 0xd8, 0xff] },
+  { kind: "png", magic: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] },
+  // "RIFF", four bytes of length, then "WEBP".
+  { kind: "webp", magic: [0x52, 0x49, 0x46, 0x46], at8: [0x57, 0x45, 0x42, 0x50] },
+];
+const HEAD = 12;
+function imageKind(head: Uint8Array): string | undefined {
+  for (const { kind, magic, at8 } of IMAGE_KINDS) {
+    if (magic.some((byte, index) => head[index] !== byte)) continue;
+    if (at8?.some((byte, index) => head[8 + index] !== byte)) continue;
+    return kind;
+  }
+  return undefined;
+}
+const EXTENSION_KINDS: Record<string, string> = {
+  ".jpg": "jpeg",
+  ".jpeg": "jpeg",
+  ".png": "png",
+  ".webp": "webp",
+};
+
 async function download(
   op: { url: string; target: string },
   fetcher: typeof fetch,
-): Promise<number> {
+): Promise<{ size: number; mtimeMs: number }> {
   if (!isArtworkUrl(op.url))
     throw new Error("The image address is not from a known source.");
   let response: Response;
@@ -191,27 +217,47 @@ async function download(
     await response.body?.cancel();
     throw new Error("The source did not return an image.");
   }
-  let chunks: Uint8Array[];
+  const wanted = EXTENSION_KINDS[path.extname(op.target).toLowerCase()];
+  // Written as it arrives, so a 20 MB image never sits in memory beside itself; only the
+  // first bytes are kept, to be sure of what it is before any of it reaches the disk.
+  const handle = await fs.open(op.target, "wx", 0o644);
+  let size = 0;
   try {
-    chunks = await readBytesLimited(response, new URL(op.url).hostname, ARTWORK_LIMIT);
+    const head = new Uint8Array(HEAD);
+    let got = 0;
+    let checked = false;
+    const check = () => {
+      const kind = imageKind(head.subarray(0, got));
+      if (!kind) throw new Error("The source did not return an image.");
+      if (wanted && kind !== wanted)
+        throw new Error(`The source returned a ${kind.toUpperCase()} image for a ${path.extname(op.target)} file.`);
+      checked = true;
+    };
+    for await (const chunk of streamBytesLimited(response, new URL(op.url).hostname, ARTWORK_LIMIT)) {
+      if (got < HEAD) {
+        head.set(chunk.subarray(0, HEAD - got), got);
+        got += Math.min(chunk.length, HEAD - got);
+        if (got >= HEAD) check();
+      }
+      size += chunk.length;
+      await handle.write(chunk);
+    }
+    // Shorter than the bytes a kind needs: whatever it is, it is not one of them.
+    if (!checked) check();
+    if (!size) throw new Error("The source returned an empty image.");
+    await handle.sync();
   } catch (error) {
+    // Closed and removed whatever went wrong, including a failure to close.
+    await handle.close().catch(() => {});
+    await fs.rm(op.target, { force: true }).catch(() => {});
     if (error instanceof ReplyTooLarge)
       throw new Error("The image is larger than 20 MB.");
     throw error;
   }
-  const size = chunks.reduce((total, chunk) => total + chunk.length, 0);
-  if (!size) throw new Error("The source returned an empty image.");
-  const handle = await fs.open(op.target, "wx", 0o644);
-  try {
-    await handle.writeFile(Buffer.concat(chunks));
-    await handle.sync();
-  } catch (error) {
-    await handle.close();
-    await fs.rm(op.target, { force: true });
-    throw error;
-  }
+  // The time it was written is recorded too, so undo removes this image and not a replacement.
+  const { mtimeMs } = await handle.stat();
   await handle.close();
-  return size;
+  return { size, mtimeMs };
 }
 
 /**
@@ -499,12 +545,12 @@ async function runPlan(
         // Windows will not rename or remove a folder while a file inside it is open, and the
         // files this batch wrote are held open until they are flushed.
         if (op.type === "rename" || op.type === "rmdir") await settle();
-        let size: number | undefined;
+        let saved: { size: number; mtimeMs: number } | undefined;
         let skipped: string | undefined;
         if (op.type === "move") await noReplaceMove(op, io);
         else if (op.type === "download") {
           try {
-            size = await download(op, io.fetch ?? fetch);
+            saved = await download(op, io.fetch ?? fetch);
           } catch (error) {
             // Artwork is a nicety; the renames it accompanies still go ahead.
             skipped = messageOf(error);
@@ -556,12 +602,8 @@ async function runPlan(
           await journal.write({ type: "skipped", index, message: skipped });
         } else {
           completed++;
-          await journal.write({
-            type: "done",
-            index,
-            ...(size === undefined ? {} : { size }),
-          });
-          // Undo removes a downloaded image only by the size recorded here, so it is kept now.
+          await journal.write({ type: "done", index, ...saved });
+          // Undo removes a downloaded image only by what is recorded here, so it is kept now.
           if (op.type === "download") await flush();
         }
         onProgress?.(index + 1, total);
@@ -908,15 +950,18 @@ export async function undoBatch(
         continue;
       }
       if (op.type === "download") {
-        // Remove the image only if it is still the one this batch saved.
-        const saved = await exists(op.target);
-        const size = events.find(
+        // Remove the image only if it is still the one this batch saved: the same length and,
+        // for a record that carries one, written at the same moment. Without the time, which
+        // records from before this check have none of, the length alone decides as it used to.
+        const now = await exists(op.target);
+        const then = events.find(
           (e) => e.type === "done" && e.index === index && "size" in e,
         );
         if (
-          saved?.isFile() &&
-          size?.type === "done" &&
-          saved.size === size.size
+          now?.isFile() &&
+          then?.type === "done" &&
+          now.size === then.size &&
+          (then.mtimeMs === undefined || now.mtimeMs === then.mtimeMs)
         )
           await fs.unlink(op.target);
         await putBack(index);

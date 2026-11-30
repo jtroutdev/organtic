@@ -45,21 +45,20 @@ export async function readTextLimited(
 }
 
 /**
- * The reply's bytes, with the same limit, for a reply that is not text. Returned as the chunks
- * that arrived, so the caller joins them however it needs to.
+ * The reply's bytes as they arrive, with the same limit, for a reply that is not text. A caller
+ * writing them somewhere never has to hold more than one chunk.
  */
-export async function readBytesLimited(
+export async function* streamBytesLimited(
   response: Response,
   host: string,
   limit = JSON_LIMIT,
-): Promise<Uint8Array[]> {
+): AsyncGenerator<Uint8Array> {
   if (Number(response.headers.get("content-length")) > limit) {
     await response.body?.cancel();
     throw new ReplyTooLarge(host);
   }
   const reader = response.body?.getReader();
-  if (!reader) return [];
-  const chunks: Uint8Array[] = [];
+  if (!reader) return;
   let size = 0;
   for (;;) {
     const { done, value } = await reader.read();
@@ -69,8 +68,22 @@ export async function readBytesLimited(
       await reader.cancel();
       throw new ReplyTooLarge(host);
     }
-    chunks.push(value);
+    yield value;
   }
+}
+
+/**
+ * The reply's bytes, with the same limit, for a reply that is not text. Returned as the chunks
+ * that arrived, so the caller joins them however it needs to. A caller that is writing them
+ * somewhere should take `streamBytesLimited` instead and never hold them all.
+ */
+export async function readBytesLimited(
+  response: Response,
+  host: string,
+  limit = JSON_LIMIT,
+): Promise<Uint8Array[]> {
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of streamBytesLimited(response, host, limit)) chunks.push(chunk);
   return chunks;
 }
 
