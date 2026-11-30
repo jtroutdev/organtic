@@ -230,7 +230,11 @@ export type JournalEvent =
   | { type: "plan"; version?: number; plan: Plan }
   | { type: "intent" | "undo-done"; index: number }
   /** `size` is recorded for downloads, so undo only removes a file it still recognises. */
-  | { type: "done"; index: number; size?: number }
+  /**
+   * `size` and `mtimeMs` are recorded for a downloaded image, so undo removes the file this
+   * batch wrote and not something that replaced it. Records from before that carry no time.
+   */
+  | { type: "done"; index: number; size?: number; mtimeMs?: number }
   | { type: "skipped"; index: number; message: string }
   | { type: "complete" | "undone" }
   /**

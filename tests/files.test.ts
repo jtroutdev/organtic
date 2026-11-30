@@ -18,6 +18,15 @@ import {
 } from "../core/files.ts";
 import type { HistoryCache } from "../core/files.ts";
 import type { Media, PlanOptions, Selection } from "../core/types.ts";
+/** Stand-in image bytes: a real header for the kind, then something to tell copies apart. */
+const MAGIC: Record<string, number[]> = {
+  jpeg: [0xff, 0xd8, 0xff, 0xe0],
+  png: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+  webp: [0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50],
+};
+const bytes = (kind: string, tail = "") =>
+  Buffer.concat([Buffer.from(MAGIC[kind] ?? []), Buffer.from(tail)]);
+
 const media: Media = {
   kind: "movie",
   title: "Arrival",
@@ -631,7 +640,10 @@ test("downloads posters and backdrops into title folders without replacing or fa
       if (url.includes("arrival")) return new Response("", { status: 404 });
       if (url.includes("dune"))
         return new Response("<html>not an image</html>", { headers: { "content-type": "text/html" } });
-      return new Response(`image bytes for ${url}`, { headers: { "content-type": "image/jpeg" } });
+      // Real first bytes: a file is saved only when they agree with the name it is saved under.
+      return new Response(bytes(url.endsWith(".png") ? "png" : "jpeg", url), {
+        headers: { "content-type": "image/jpeg" },
+      });
     }) as typeof fetch,
   };
   const result = await applyPlan(plan, lib.journals, io);
@@ -651,8 +663,13 @@ test("downloads posters and backdrops into title folders without replacing or fa
   ]);
   assert.equal((await history(lib.journals))[0]!.status, "complete");
 
-  // Undo removes the images it saved, except one that has since been replaced by hand.
-  await fs.writeFile(path.join(lib.dir, "Severance (2022)/poster.jpg"), "my own poster, a different size");
+  // Undo removes the images it saved, except one that has since been replaced by hand —
+  // even a replacement of exactly the same length, which the size alone could not tell apart.
+  const mine = path.join(lib.dir, "Severance (2022)/poster.jpg");
+  const was = (await fs.stat(mine)).size;
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await fs.writeFile(mine, Buffer.alloc(was, 0x61));
+  assert.equal((await fs.stat(mine)).size, was, "the replacement is the same length");
   await undoBatch(plan.id, lib.journals);
   assert.deepEqual(await tree(lib.dir), [
     "Arrival.2016.mkv",
@@ -1098,4 +1115,55 @@ test("History keeps its summaries beside the records, so a restart reads no reco
   await fs.rm(index);
   assert.deepEqual(await readHistoryIndex(f.journals), new Map());
   assert.deepEqual(await readHistoryIndex(path.join(f.journals, "nowhere")), new Map());
+});
+
+test("an image is saved only when its own first bytes say what it is", async (t) => {
+  const lib = await library(t, ["Arrival.2016.mkv"]);
+  const file = lib.byName("Arrival.2016.mkv");
+  const run = async (reply: () => Response, url = "https://image.tmdb.org/t/p/original/a-poster.jpg") => {
+    const plan = await createPlan(
+      [{ file, media: { ...media, posterUrl: url, backdropUrl: undefined } }],
+      { artwork: true },
+    );
+    const result = await applyPlan(plan, lib.journals, {
+      link: fs.link,
+      rename: fs.rename,
+      fetch: (async () => reply()) as typeof fetch,
+    });
+    const saved = await fs
+      .readFile(path.join(lib.dir, "Arrival (2016)/poster.jpg"))
+      .catch(() => null);
+    // Put the file back where it started for the next run.
+    await undoBatch(plan.id, lib.journals);
+    return { warnings: result.warnings, saved };
+  };
+  const image = (kind: string, type = `image/${kind}`) =>
+    new Response(bytes(kind, "and then some pixels"), { headers: { "content-type": type } });
+
+  // What it says it is, and is: saved.
+  const good = await run(() => image("jpeg"));
+  assert.deepEqual(good.warnings, []);
+  assert.match(String(good.saved), /and then some pixels/);
+
+  // A reply that calls itself an image but is not one: refused, and nothing is left behind.
+  const lying = await run(() =>
+    new Response("<html>not an image at all</html>", { headers: { "content-type": "image/jpeg" } }),
+  );
+  assert.deepEqual(lying.warnings, ["poster.jpg: The source did not return an image."]);
+  assert.equal(lying.saved, null);
+
+  // A real image, but not the kind the name it would be saved under says: refused.
+  const wrong = await run(() => image("png", "image/jpeg"));
+  assert.match(wrong.warnings[0]!, /returned a PNG image for a \.jpg file/);
+  assert.equal(wrong.saved, null);
+
+  // Too short to tell: refused rather than guessed at.
+  const stub = await run(() => new Response(Buffer.from([0xff, 0xd8]), { headers: { "content-type": "image/jpeg" } }));
+  assert.deepEqual(stub.warnings, ["poster.jpg: The source did not return an image."]);
+  assert.equal(stub.saved, null);
+
+  // Empty: refused.
+  const empty = await run(() => new Response("", { headers: { "content-type": "image/jpeg" } }));
+  assert.deepEqual(empty.warnings, ["poster.jpg: The source did not return an image."]);
+  assert.equal(empty.saved, null);
 });
