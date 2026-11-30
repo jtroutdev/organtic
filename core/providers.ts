@@ -14,10 +14,16 @@ import type {
 
 import { placeEpisode } from "./animeMap.ts";
 import type { AnimeMap, AnimeMapping, EpisodeRule } from "./animeMap.ts";
-import { readJsonLimited, ReplyTooLarge } from "./http.ts";
+import { CatalogueClient, identifier, LIMITS } from "./catalogueClient.ts";
+import type { Fetcher } from "./catalogueClient.ts";
 import { normalizeTitle, titleSimilarity } from "./parse.ts";
-import { Throttle } from "./throttle.ts";
+import { TvdbSource } from "./tvdb.ts";
 import type { Limit } from "./throttle.ts";
+
+// Moved out of this file, and still named here because the rest of the app asks for them here.
+export { LIMITS, sourcePage } from "./catalogueClient.ts";
+export type { Fetcher } from "./catalogueClient.ts";
+export { TvdbKeyRefused } from "./tvdb.ts";
 
 const NO_NUMBER = "No episode number was found in this filename.";
 // Only text is kept: anything else a source sends would read as "[object Object]".
@@ -30,8 +36,6 @@ const stripHtml = (value: unknown) =>
 const yearOf = (date?: string | null) =>
   date ? Number(date.slice(0, 4)) || null : null;
 
-export type Fetcher = (url: URL, init: RequestInit) => Promise<Response>;
-type Params = Record<string, string | number | boolean | null | undefined>;
 
 export interface SearchInput {
   provider: ProviderName;
@@ -86,41 +90,12 @@ interface KitsuEpisode {
     airdate?: string | null;
   };
 }
-interface TvdbEpisode {
-  id?: number;
-  name?: string | null;
-  seasonNumber?: number;
-  number?: number;
-  aired?: string | null;
-  overview?: string | null;
-}
 interface TvmazeImage {
   type?: string | null;
   main?: boolean;
   resolutions?: { original?: { url?: string } };
 }
 // TMDB returns a path such as "/abc123.jpg"; anything else is not used.
-/** TVDB turned the key down. Any other sign-in failure says nothing about the key. */
-export class TvdbKeyRefused extends Error {}
-
-/** The sites a match's own page may be on. Nothing else is handed to the browser. */
-/**
- * Whether a request failed because the server redirected it. Requests refuse redirects, so a
- * source that moves its API shows up here, and is reported as that rather than as being offline.
- */
-function refusedRedirect(error: unknown): boolean {
-  const cause = error instanceof Error ? error.cause : undefined;
-  return cause instanceof Error && /redirect/i.test(cause.message);
-}
-
-const SOURCE_HOSTS = new Set(["www.themoviedb.org", "www.tvmaze.com", "kitsu.app", "kitsu.io"]);
-/** The address to open for a match's page, or undefined when it is not one of the sources'. */
-export function sourcePage(address: unknown): string | undefined {
-  if (typeof address !== "string" || !URL.canParse(address)) return undefined;
-  const url = new URL(address);
-  if (url.protocol !== "https:" || url.username || url.password || url.port) return undefined;
-  return SOURCE_HOSTS.has(url.hostname) ? url.href : undefined;
-}
 
 const tmdbImage = (value?: string | null) =>
   value && /^\/[\w.-]+$/.test(value)
@@ -150,59 +125,15 @@ interface EpisodeData {
   season_number?: number;
 }
 
-/**
- * How fast each source may be asked. TVmaze publishes 20 calls in 10 seconds, and TMDB says to
- * stay around 40 a second. Kitsu and TVDB publish no limit, so they are held to TVmaze's.
- */
-export const LIMITS: Record<string, Limit> = {
-  "api.themoviedb.org": { calls: 40, per: 1000 },
-  "api.tvmaze.com": { calls: 20, per: 10000 },
-  "kitsu.io": { calls: 20, per: 10000 },
-  "api4.thetvdb.com": { calls: 20, per: 10000 },
-};
-/** How many times a request answered with 429 is tried before the source is called busy. */
-/**
- * An identifier a source sent, which is only typed as a number: at runtime it is whatever
- * arrived, and it goes into an address. Anything but a whole positive number is refused.
- */
-const identifier = (value: unknown): number | undefined =>
-  typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 
-const ATTEMPTS = 5;
-const CACHE_AGE = 3600000;
-const CACHE_SIZE = 500;
-const TVDB_HOST = "api4.thetvdb.com";
-/** Pages of a TVDB listing to follow before giving up on an episode that is not in them. */
-const TVDB_PAGES = 10;
-
+/**
+ * Matching: what each source is asked, and how its answers become candidates and episodes.
+ * The rate limits, the answer cache and the token live in `core/catalogueClient.ts`; TheTVDB,
+ * which is signed in to rather than searched, lives in `core/tvdb.ts`.
+ */
 export class Providers {
-  private fetcher: Fetcher;
-  private throttle: Throttle;
-  private cache = new Map<string, { at: number; data: unknown }>();
-  /** An answer kept for this address, if one was kept and it is still fresh. */
-  private cached<T>(key: string): T | undefined {
-    const held = this.cache.get(key);
-    return held && this.now() - held.at < CACHE_AGE ? (held.data as T) : undefined;
-  }
-  /** Keeps an answer, dropping the oldest once the cache is full. */
-  private remember(key: string, data: unknown) {
-    if (!this.cache.has(key) && this.cache.size >= CACHE_SIZE) {
-      const oldest = this.cache.keys().next().value;
-      if (oldest !== undefined) this.cache.delete(oldest);
-    }
-    this.cache.set(key, { at: this.now(), data });
-  }
-  /** Forgets every answer from one host, for when the key it was fetched with changes. */
-  private forgetHost(host: string) {
-    // Deleting the entry in hand is safe: a Map's iterator carries on from where it is.
-    for (const key of this.cache.keys())
-      if (new URL(key).hostname === host) this.cache.delete(key);
-  }
-  /** Requests on their way, by address, so callers asking for the same one share it. */
-  private inflight = new Map<string, Promise<unknown>>();
-  private token = "";
-  private controller = new AbortController();
-  private now: () => number = Date.now;
+  private client: CatalogueClient;
+  private tvdb: TvdbSource;
   private animeMap: AnimeMap | undefined;
 
   constructor({
@@ -220,289 +151,49 @@ export class Providers {
     /** Ties Kitsu entries to TMDB and TVDB seasons; without it Kitsu's own mapping is used. */
     animeMap?: AnimeMap;
   } = {}) {
-    this.fetcher = fetcher;
-    this.now = now;
-    this.throttle = new Throttle({ limits, now, sleep });
+    this.client = new CatalogueClient({ fetcher, sleep, now, limits });
+    this.tvdb = new TvdbSource(this.client);
     this.animeMap = animeMap;
   }
   setToken(token: unknown) {
-    if (typeof token !== "string" || token.length > 4096)
-      throw new Error("Invalid TMDB token.");
-    this.token = token.trim();
-    this.cache.clear();
-    this.inflight.clear();
+    this.client.setToken(token);
   }
   /** Abandons every request in flight; their callers see a connection error. */
   cancel() {
-    this.controller.abort();
-    this.controller = new AbortController();
+    this.client.cancel();
   }
   get hasToken() {
-    return this.token !== "";
+    return this.client.hasToken;
   }
 
   // ---- TVDB: used only for details of episodes already numbered as TVDB lists them ----
 
-  private tvdbKey = "";
-  private tvdbPin = "";
-  private tvdbSession: Promise<string> | null = null;
   /** A TVDB v4 API key, with the subscriber PIN some keys need. Empty removes it. */
   setTvdbKey(key: unknown, pin: unknown = "") {
-    if (
-      typeof key !== "string" ||
-      typeof pin !== "string" ||
-      key.length > 200 ||
-      pin.length > 200
-    )
-      throw new Error("Invalid TVDB key.");
-    this.tvdbKey = key.trim();
-    this.tvdbPin = this.tvdbKey ? pin.trim() : "";
-    this.tvdbSession = null;
-    // Listings fetched with the old key are not answers for the new one.
-    this.forgetHost(TVDB_HOST);
+    this.tvdb.setKey(key, pin);
   }
   get hasTvdbKey() {
-    return this.tvdbKey !== "";
+    return this.tvdb.hasKey;
   }
   /** Signs in with the key, which is how a wrong one is found out. */
   async checkTvdbKey(): Promise<void> {
-    await this.tvdbSignIn();
+    await this.tvdb.check();
   }
-  private tvdbSignIn(): Promise<string> {
-    if (!this.tvdbKey) return Promise.reject(new Error("No TVDB key is set."));
-    this.tvdbSession ??= (async () => {
-      let response: Response;
-      try {
-        response = await this.fetcher(new URL("https://api4.thetvdb.com/v4/login"), {
-          method: "POST",
-          headers: {
-            Accept: "application/json",
-            "Content-Type": "application/json",
-            "User-Agent": "Organtic/0.1",
-          },
-          body: JSON.stringify({
-            apikey: this.tvdbKey,
-            ...(this.tvdbPin ? { pin: this.tvdbPin } : {}),
-          }),
-          signal: AbortSignal.timeout(15000),
-          redirect: "error",
-        });
-      } catch {
-        throw new Error("Could not reach TVDB. Check your connection and try again.");
-      }
-      const data = (await readJsonLimited(response, "api4.thetvdb.com").catch(() => null)) as {
-        data?: { token?: unknown };
-      } | null;
-      const token = data?.data?.token;
-      if (response.status === 401)
-        throw new TvdbKeyRefused(
-          "TVDB rejected that key. Check the key and, if it needs one, the PIN.",
-        );
-      if (!response.ok || typeof token !== "string" || !token)
-        throw new Error(`TVDB returned HTTP ${response.status} when signing in.`);
-      return token;
-    })();
-    // A failed sign-in is not remembered, so a corrected key or a retry can work.
-    this.tvdbSession.catch(() => (this.tvdbSession = null));
-    return this.tvdbSession;
-  }
-  /**
-   * TVDB's own record of the given episodes of a match numbered as TVDB lists it. Empty
-   * unless a key is set and every episode is listed with a name in the wanted language.
-   */
-  private async tvdbEpisodes(
+  private tvdbEpisodes(
     candidate: Candidate,
     season: number,
     numbers: number[],
     language: string,
   ): Promise<Episode[]> {
-    // A TMDB ID on the match means its numbers are TMDB's, which TVDB cannot title.
-    if (!candidate.tvdbId || candidate.tmdbId || !this.tvdbKey) return [];
-    const code =
-      { en: "eng", de: "deu", es: "spa", fr: "fra", it: "ita", pt: "por", ja: "jpn", ko: "kor", zh: "zho" }[
-        language.slice(0, 2)
-      ] ?? "eng";
-    // The id reached us through TVmaze's externals, so it is checked before it goes in an address.
-    const series = identifier(candidate.tvdbId);
-    if (!series) return [];
-    try {
-      const address = (page: number) => {
-        const url = new URL(
-          `https://${TVDB_HOST}/v4/series/${series}/episodes/default/${code}`,
-        );
-        url.searchParams.set("season", String(season));
-        url.searchParams.set("page", String(page));
-        return url;
-      };
-      // One season's listing is kept under one address, whatever it took to collect.
-      const key = address(0).href;
-      let listed = this.cached<TvdbEpisode[]>(key);
-      if (!listed) {
-        const collected: TvdbEpisode[] = [];
-        const missing = () =>
-          numbers.some(
-            (number) =>
-              !collected.some(
-                (episode) => episode.seasonNumber === season && episode.number === number,
-              ),
-          );
-        // TVDB's paging fields are written from memory of its API, so they are not relied on:
-        // another page is asked for only while an episode that was asked for is still missing.
-        // A season that fits one page costs one request, and a longer one is still found.
-        for (let page = 0; page < TVDB_PAGES; page++) {
-          const url = address(page);
-          const turn = this.throttle.take(url.hostname, this.controller.signal);
-          if (turn) await turn;
-          const response = await this.fetcher(url, {
-            headers: {
-              Accept: "application/json",
-              "User-Agent": "Organtic/0.1",
-              Authorization: `Bearer ${await this.tvdbSignIn()}`,
-            },
-            signal: AbortSignal.any([
-              AbortSignal.timeout(15000),
-              this.controller.signal,
-            ]),
-            redirect: "error",
-          });
-          // An expired sign-in is renewed the next time it is needed.
-          if (response.status === 401) this.tvdbSession = null;
-          if (!response.ok) return [];
-          const data = (await readJsonLimited(response, url.hostname)) as {
-            data?: { episodes?: TvdbEpisode[] };
-          };
-          const episodes = Array.isArray(data.data?.episodes) ? data.data.episodes : [];
-          collected.push(...episodes);
-          if (!episodes.length || !missing()) break;
-        }
-        listed = collected;
-        this.remember(key, listed);
-      }
-      const found = numbers.map((number) => {
-        const item = listed.find(
-          (episode) => episode.seasonNumber === season && episode.number === number,
-        );
-        return item?.id && item.name
-          ? {
-              season,
-              number,
-              title: item.name,
-              id: item.id,
-              aired: item.aired ?? undefined,
-              overview: item.overview ?? "",
-            }
-          : undefined;
-      });
-      return found.every((item) => item !== undefined) ? found : [];
-    } catch {
-      return [];
-    }
+    return this.tvdb.episodes(candidate, season, numbers, language);
   }
+  /** Asks one source, through the shared client. */
   async request<T>(
     provider: ProviderName,
     route: string,
-    params: Params = {},
+    params: Record<string, string | number | boolean | null | undefined> = {},
   ): Promise<T> {
-    if (!["tmdb", "tvmaze", "kitsu"].includes(provider))
-      throw new Error("Unknown provider.");
-    if (provider === "tmdb" && !this.token)
-      throw new Error("Add a TMDB API read access token in Sources first.");
-    const base = {
-      tmdb: "https://api.themoviedb.org/3/",
-      tvmaze: "https://api.tvmaze.com/",
-      kitsu: "https://kitsu.io/api/edge/",
-    }[provider];
-    const url = new URL(route, base);
-    // The route is built from values a source sent, so a ".." in one could walk out of the
-    // source's own path while still carrying its token. The address must stay where it started.
-    const within = new URL(base);
-    if (url.origin !== within.origin || !url.pathname.startsWith(within.pathname))
-      throw new Error("That address is not part of the metadata source.");
-    Object.entries(params).forEach(([k, v]) => {
-      if (v !== null && v !== undefined && v !== "")
-        url.searchParams.set(k, String(v));
-    });
-    const key = url.href;
-    const cached = this.cached<T>(key);
-    if (cached !== undefined) return structuredClone(cached) as T;
-    // Everyone asking for the same address while it is on its way gets the one answer.
-    let shared = this.inflight.get(key);
-    if (!shared) {
-      shared = this.fetchJson(provider, url).finally(() => {
-        if (this.inflight.get(key) === shared) this.inflight.delete(key);
-      });
-      this.inflight.set(key, shared);
-    }
-    return structuredClone(await shared) as T;
-  }
-  /** Asks a source once it is this request's turn, waiting out a 429 a few times. */
-  private async fetchJson(provider: ProviderName, url: URL): Promise<unknown> {
-    const signal = this.controller.signal;
-    for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-      let response: Response;
-      try {
-        const turn = this.throttle.take(url.hostname, signal);
-        if (turn) await turn;
-        response = await this.fetcher(url, {
-          headers: {
-            // Kitsu refuses anything but the JSON:API media type.
-            Accept:
-              provider === "kitsu"
-                ? "application/vnd.api+json"
-                : "application/json",
-            "User-Agent": "Organtic/0.1",
-            ...(provider === "tmdb"
-              ? { Authorization: `Bearer ${this.token}` }
-              : {}),
-          },
-          signal: AbortSignal.any([AbortSignal.timeout(15000), signal]),
-          redirect: "error",
-        });
-      } catch (error) {
-        throw new Error(
-          refusedRedirect(error)
-            ? `${url.hostname} answered with a move to another address, which Organtic does not follow. The source may have changed its address; an update to Organtic is needed.`
-            : "Could not reach the metadata source. Check your connection and try again.",
-        );
-      }
-      if (response.status === 429 && attempt < ATTEMPTS - 1) {
-        await response.body?.cancel();
-        // Every request to this source waits, not only this one; the wait grows each time.
-        const seconds = Number(response.headers.get("retry-after"));
-        this.throttle.pause(
-          url.hostname,
-          Math.min(
-            10000,
-            Math.max(1000, Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 2000 * 2 ** attempt),
-          ),
-        );
-        continue;
-      }
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new Error(
-          response.status === 401
-            ? "The TMDB token was rejected."
-            : response.status === 404
-              ? "This episode was not found. Check its season and episode numbers."
-              : response.status === 429
-                ? "The source is busy. Wait a moment and try again."
-                : `Metadata source returned HTTP ${response.status}. Try again later.`,
-        );
-      }
-      let data: unknown;
-      try {
-        data = await readJsonLimited(response, url.hostname);
-      } catch (error) {
-        if (error instanceof ReplyTooLarge) throw error;
-        throw new Error("The source returned invalid data.");
-      }
-      if (!data || typeof data !== "object")
-        throw new Error("The source returned invalid data.");
-      this.remember(url.href, data);
-      return data;
-    }
-    throw new Error("The source is busy. Wait a moment and try again.");
+    return this.client.request<T>(provider, route, params);
   }
   async search({
     provider,
@@ -637,9 +328,9 @@ export class Providers {
     };
     const tvmaze = input.kind === "tv";
     const kitsu: ProviderName[] = anime ? ["kitsu"] : [];
-    if (!this.token || !enough)
-      return ask([...(this.token ? (["tmdb"] as const) : []), ...(tvmaze ? (["tvmaze"] as const) : []), ...kitsu]);
-    const cancelled = this.controller.signal;
+    if (!this.client.hasToken || !enough)
+      return ask([...(this.client.hasToken ? (["tmdb"] as const) : []), ...(tvmaze ? (["tvmaze"] as const) : []), ...kitsu]);
+    const cancelled = this.client.signal;
     const first = await ask(["tmdb", ...kitsu]);
     // Lookups cancelled while TMDB was asked are not carried on with TVmaze.
     if (cancelled.aborted) return first;
@@ -929,7 +620,7 @@ export class Providers {
     numbers: number[],
     language: string,
   ): Promise<Episode[]> {
-    if (!candidate.tmdbId || !this.token) return [];
+    if (!candidate.tmdbId || !this.client.hasToken) return [];
     try {
       const { episodes } = await this.seasonEpisodes(
         { ...candidate, provider: "tmdb", id: candidate.tmdbId },
