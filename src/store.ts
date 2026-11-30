@@ -15,7 +15,15 @@ import type {
 } from "../core/types.ts";
 import { demoApi } from "./demo.ts";
 
-export const api: MediaApi = window.organtic ?? demoApi;
+/**
+ * What the store talks to. The browser stand-in by default, so this module reaches for no
+ * window of its own and can be driven by its own tests; `src/main.ts` hands it the desktop
+ * bridge when the app has one.
+ */
+export let api: MediaApi = demoApi;
+export function useApi(next: MediaApi) {
+  api = next;
+}
 
 export type Page = "add" | "review" | "preview" | "history" | "settings";
 export type Filter = "all" | "todo" | "confirmed";
@@ -100,6 +108,9 @@ export function currentGroup(): QueueGroup | undefined {
   const groups = filtered();
   return groups.find((group) => group.key === store.selected) ?? groups[0];
 }
+/** A candidate's own name, since its position in the list is not stable while a lookup runs. */
+export const idOf = (candidate: { provider: string; id: unknown }) =>
+  `${candidate.provider}-${String(candidate.id)}`;
 export const nameOf = (group: QueueGroup) => {
   const chosen = group.chosen == null ? null : group.candidates[group.chosen];
   return chosen
@@ -130,7 +141,7 @@ export async function confirmAndNext() {
 
 /** Runs one user action: shows it as busy and turns a failure into a message on screen. */
 /** An error's message, without the wrapping Electron adds on its way from the desktop process. */
-const messageOf = (error: unknown) =>
+export const messageOf = (error: unknown) =>
   (error instanceof Error ? error.message : String(error)).replace(
     /^Error invoking remote method '[^']+': (?:Error: )?/,
     "",
@@ -168,7 +179,7 @@ async function buildPreview() {
         store.preview = await api.preview();
       } catch (error) {
         store.preview = null;
-        store.error = error instanceof Error ? error.message : String(error);
+        store.error = messageOf(error);
       }
     } while (again);
   } finally {
@@ -287,7 +298,7 @@ export async function stop() {
     await api.stop();
     announce("Stopping after the file in hand.");
   } catch (error) {
-    store.error = error instanceof Error ? error.message : String(error);
+    store.error = messageOf(error);
   }
 }
 

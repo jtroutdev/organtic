@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  episodeNumberErrors,
   parseFilename,
   parseMediaPath,
   normalizeTitle,
@@ -362,4 +363,31 @@ test("reads collection folders and the forms found inside them", () => {
       expected,
       file,
     );
+});
+
+test("the rules for a season and episode given by hand are stated once", () => {
+  const none = { season: "", episode: "", episodeEnd: "" };
+  // What the window sends when the fields are right: the season and the last episode may be empty.
+  assert.deepEqual(episodeNumberErrors({ season: 1, episode: 2, episodeEnd: 3 }), none);
+  assert.deepEqual(episodeNumberErrors({ season: null, episode: 1, episodeEnd: null }), none);
+  assert.deepEqual(episodeNumberErrors({ season: 0, episode: 9999 }), none);
+  assert.deepEqual(episodeNumberErrors({ episode: 1, episodeEnd: 21 }), none);
+
+  // Each field is reported on its own, so the window can mark the one that is wrong.
+  assert.match(episodeNumberErrors({ season: 1000, episode: 1 }).season, /0 to 999/);
+  assert.match(episodeNumberErrors({ season: -1, episode: 1 }).season, /0 to 999/);
+  assert.match(episodeNumberErrors({ episode: 0 }).episode, /1 to 9999/);
+  assert.match(episodeNumberErrors({ episode: 1.5 }).episode, /1 to 9999/);
+  assert.match(episodeNumberErrors({ episode: Number.NaN }).episode, /1 to 9999/);
+  assert.match(episodeNumberErrors({ episode: "2" }).episode, /1 to 9999/);
+  assert.match(episodeNumberErrors({ episode: 1, episodeEnd: 1 }).episodeEnd, /at most 20 later/);
+  assert.match(episodeNumberErrors({ episode: 1, episodeEnd: 22 }).episodeEnd, /at most 20 later/);
+
+  // A last episode is not judged against an episode that is itself wrong.
+  assert.equal(episodeNumberErrors({ episode: 0, episodeEnd: 3 }).episodeEnd, "");
+  assert.deepEqual(episodeNumberErrors({}), {
+    season: "",
+    episode: "Enter an episode number from 1 to 9999.",
+    episodeEnd: "",
+  });
 });

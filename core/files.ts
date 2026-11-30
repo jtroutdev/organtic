@@ -7,6 +7,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { VIDEO_EXTENSIONS } from "./media.ts";
 import { parseMediaPath } from "./parse.ts";
+import { readBytesLimited, ReplyTooLarge } from "./http.ts";
 import { commonFolder } from "./paths.ts";
 import {
   createPlan as planWith,
@@ -184,24 +185,21 @@ async function download(
     await response.body?.cancel();
     throw new Error(`The image source returned HTTP ${response.status}.`);
   }
-  const tooLarge = () => new Error("The image is larger than 20 MB.");
   if (
     !/^image\/(jpeg|png|webp)\b/.test(response.headers.get("content-type") ?? "")
   ) {
     await response.body?.cancel();
     throw new Error("The source did not return an image.");
   }
-  if (Number(response.headers.get("content-length")) > ARTWORK_LIMIT) {
-    await response.body?.cancel();
-    throw tooLarge();
+  let chunks: Uint8Array[];
+  try {
+    chunks = await readBytesLimited(response, new URL(op.url).hostname, ARTWORK_LIMIT);
+  } catch (error) {
+    if (error instanceof ReplyTooLarge)
+      throw new Error("The image is larger than 20 MB.");
+    throw error;
   }
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for await (const chunk of response.body ?? []) {
-    size += chunk.length;
-    if (size > ARTWORK_LIMIT) throw tooLarge();
-    chunks.push(chunk);
-  }
+  const size = chunks.reduce((total, chunk) => total + chunk.length, 0);
   if (!size) throw new Error("The source returned an empty image.");
   const handle = await fs.open(op.target, "wx", 0o644);
   try {

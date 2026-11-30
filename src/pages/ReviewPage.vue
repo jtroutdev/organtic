@@ -7,6 +7,7 @@ import type {
 } from "../../core/types.ts";
 import ActionButton from "../components/ActionButton.vue";
 import AppDialog from "../components/AppDialog.vue";
+import CandidateDetails from "../components/CandidateDetails.vue";
 import EpisodeCode from "../components/EpisodeCode.vue";
 import FilePath from "../components/FilePath.vue";
 import GroupHeading from "../components/GroupHeading.vue";
@@ -28,6 +29,7 @@ import TextInput from "../components/TextInput.vue";
 import TickBox from "../components/TickBox.vue";
 import ViewTab from "../components/ViewTab.vue";
 import WebLink from "../components/WebLink.vue";
+import { episodeNumberErrors } from "../../core/parse.ts";
 import { focusOn, vFocus } from "../focus.ts";
 import { vTip } from "../tip.ts";
 import {
@@ -39,6 +41,8 @@ import {
   currentGroup,
   filtered,
   go,
+  idOf,
+  messageOf,
   nameOf,
   plural,
   run,
@@ -104,46 +108,14 @@ const NUMBERINGS: [Catalogue, string, string?][] = [
   ["tvdb", "TVDB", "Places more specials; needs the show set to TVDB ordering in Plex"],
 ];
 
-// Everything known about a candidate stays in a dialog until it is needed to tell two results apart.
-const idOf = (candidate: { provider: string; id: unknown }) =>
-  `${candidate.provider}-${candidate.id}`;
-const details = ref<InstanceType<typeof AppDialog>>();
-const detailed = ref<string | null>(null);
-const detailedAt = computed(
-  () => group.value?.candidates.findIndex((item) => idOf(item) === detailed.value) ?? -1,
-);
-const detail = computed(() => group.value?.candidates[detailedAt.value]);
-const facts = computed<[string, string | number | null | undefined][]>(() => {
-  const item = detail.value;
-  if (!item) return [];
-  const source = SOURCES[item.provider];
-  const rows: [string, string | number | null | undefined][] = [
-    ["Source", source],
-    ["Type", item.kind === "tv" ? "TV show" : "Film"],
-    ["Year", item.year ?? "Unknown"],
-    ["Fit", item.fit],
-    ["Language", item.language],
-    [`${source} ID`, item.id],
-    ["TMDB ID", item.provider === "tmdb" ? null : item.tmdbId],
-    ["TVDB ID", item.tvdbId],
-    ["TVDB season", item.tvdbSeason],
-    ["IMDb ID", item.imdbId],
-    ["Page", item.sourceUrl],
-  ];
-  return rows.filter(([, value]) => value != null && value !== "");
-});
-async function showDetails(id: string) {
-  detailed.value = id;
-  await nextTick();
-  details.value?.open();
-}
-const choose = (index: number) => run(() => api.choose(group.value!.key, index));
-async function useDetailed() {
-  const index = detailedAt.value;
-  details.value?.close();
-  if (index >= 0) await choose(index);
+// Everything known about a candidate stays in a dialog until it is needed to tell two apart.
+const details = ref<InstanceType<typeof CandidateDetails>>();
+/** Chosen from the details dialog, which is closing: focus goes back to the pane behind it. */
+async function chooseFromDetails(index: number) {
+  await choose(index);
   await focusOn(".detail");
 }
+const choose = (index: number) => run(() => api.choose(group.value!.key, index));
 // How the group was read and why this match was offered.
 const why = computed(() => {
   const current = group.value;
@@ -315,30 +287,22 @@ watch(
 const editing = ref<string | null>(null);
 const numbers = ref({ season: "", episode: "", episodeEnd: "" });
 // The session's own rules, applied here so a wrong number is marked at the field it was typed in.
+// They are stated once, in core/parse.ts, and the session refuses the same values.
 // Nothing is marked until a save has been tried.
 const numbersTried = ref(false);
-const numberErrors = computed(() => {
-  const text = (value: string | number) => String(value).trim();
-  const whole = (value: string, min: number, max: number) =>
-    /^\d+$/.test(value) && Number(value) >= min && Number(value) <= max;
-  const [season, episode, episodeEnd] = [
-    text(numbers.value.season),
-    text(numbers.value.episode),
-    text(numbers.value.episodeEnd),
-  ];
-  const first = whole(episode, 1, 9999);
-  return {
-    season:
-      season === "" || whole(season, 0, 999)
-        ? ""
-        : "Enter a season from 0 to 999, or leave it empty.",
-    episode: first ? "" : "Enter an episode number from 1 to 9999.",
-    episodeEnd:
-      episodeEnd === "" || !first || whole(episodeEnd, Number(episode) + 1, Number(episode) + 20)
-        ? ""
-        : "The last episode must come after the first, at most 20 later.",
-  };
-});
+/** A typed field as a number: empty is null, and anything but digits is refused by the rules. */
+const typed = (value: string | number) => {
+  const text = String(value).trim();
+  if (text === "") return null;
+  return /^\d+$/.test(text) ? Number(text) : Number.NaN;
+};
+const numberErrors = computed(() =>
+  episodeNumberErrors({
+    season: typed(numbers.value.season),
+    episode: typed(numbers.value.episode),
+    episodeEnd: typed(numbers.value.episodeEnd),
+  }),
+);
 const numbersError = computed(
   () =>
     (numbersTried.value &&
@@ -447,8 +411,6 @@ function closeEdit(fileId: string) {
   void focusOn(`[data-file="${fileId}"] .ep`);
 }
 async function saveNumbers(fileId: string, thenNext = false) {
-  const value = (text: string | number) =>
-    String(text).trim() === "" ? null : Number(text);
   const { season, episode, episodeEnd } = numbers.value;
   store.error = "";
   numbersTried.value = true;
@@ -458,19 +420,16 @@ async function saveNumbers(fileId: string, thenNext = false) {
   }
   try {
     await api.setEpisode(fileId, {
-      season: value(season),
-      episode: value(episode),
-      episodeEnd: value(episodeEnd),
+      season: typed(season),
+      episode: typed(episode)!,
+      episodeEnd: typed(episodeEnd),
     });
     announce("Season and episode updated.");
     if (thenNext) await onward(fileId);
     else closeEdit(fileId);
   } catch (error) {
     // Keep the form open so the numbers can be fixed.
-    store.error = (error instanceof Error ? error.message : String(error)).replace(
-      /^Error invoking remote method '[^']+': (?:Error: )?/,
-      "",
-    );
+    store.error = messageOf(error);
   }
 }
 const setNumbering = (numbering: Catalogue) =>
@@ -753,7 +712,7 @@ async function search() {
                   :confirmed="group.status === 'confirmed'"
                   :disabled="busy"
                   @use="choose(index)"
-                  @details="showDetails(idOf(candidate))"
+                  @details="details?.open(idOf(candidate))"
                 />
               </div>
             </div>
@@ -949,42 +908,14 @@ async function search() {
           Preview changes
         </ActionButton>
       </StepFooter>
-    <AppDialog ref="details" wide labelledby="details-title" @close="detailed = null">
-      <template v-if="detail">
-        <div class="about">
-          <PosterImage large :src="detail.posterUrl" :thumb="detail.posterThumbUrl" />
-          <div>
-            <h2 id="details-title" class="title">
-              {{ detail.title }}
-              <span class="muted">({{ detail.year ?? "year unknown" }})</span>
-            </h2>
-            <p>{{ detail.overview || "No description available." }}</p>
-          </div>
-        </div>
-        <dl>
-          <template v-for="[name, value] in facts" :key="name">
-            <dt class="label">{{ name }}</dt>
-            <dd v-if="name === 'Page'">
-              <WebLink @click="api.openSourcePage(String(value))">
-                {{ String(value).replace(/^https:\/\/(www\.)?/, "") }}
-              </WebLink>
-            </dd>
-            <dd v-else :class="{ mono: name.endsWith('ID') }">{{ value }}</dd>
-          </template>
-        </dl>
-        <form class="row" method="dialog">
-          <ActionButton
-            v-if="group?.chosen !== detailedAt"
-            variant="primary"
-            :disabled="busy"
-            @click="useDetailed"
-          >
-            Use this
-          </ActionButton>
-          <ActionButton type="submit">Close</ActionButton>
-        </form>
-      </template>
-    </AppDialog>
+    <!-- Always in the page: a queue update while the dialog is open must not take it away. -->
+    <CandidateDetails
+      ref="details"
+      :candidates="group?.candidates ?? []"
+      :chosen="group?.chosen ?? null"
+      :disabled="busy"
+      @choose="chooseFromDetails"
+    />
   </div>
 </template>
 
@@ -1010,9 +941,6 @@ async function search() {
 /* A row scrolled to stops clear of the column headings. */
 .files{display:grid;grid-template-columns:max-content minmax(0,2fr) minmax(0,3fr);grid-auto-rows:max-content;align-content:start;column-gap:var(--space-surface);scroll-padding-top:calc(var(--size-control) + var(--space-nested))}
 .edit{grid-column:2/-1}
-.about{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-surface);align-items:start}
-.about>div{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-nested)}
-.about p{color:var(--color-on-surface-muted)}
 @media (max-width:760px){
   .files{grid-template-columns:minmax(0,1fr)}
   .grouprow{grid-template-columns:minmax(0,1fr)}
