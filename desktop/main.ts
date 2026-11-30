@@ -4,16 +4,17 @@ import {
   ipcMain,
   dialog,
   Menu,
+  protocol,
   safeStorage,
   shell,
 } from "electron";
 import * as fs from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { AnimeMap } from "../core/animeMap.ts";
 import { Providers } from "../core/providers.ts";
 import { createPlan, applyPlan, checkRoom } from "../core/files.ts";
 import { Session } from "../core/session.ts";
+import { APP_SCHEME, APP_URL, serveApp } from "./appProtocol.ts";
 import { AppLog } from "./appLog.ts";
 import { ExitGuard } from "./exitGuard.ts";
 import { registerHandlers, SETTINGS_FILE } from "./handlers.ts";
@@ -23,6 +24,15 @@ import type { BatchKind, ExitChoice } from "./exitGuard.ts";
 
 // Compiled to build/desktop/, so project files are two levels up.
 const root = path.join(import.meta.dirname, "../..");
+
+// Before the app is ready: the window's own scheme behaves like https, so the page is an
+// ordinary secure origin without the file: protocol's extra privileges.
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: APP_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true },
+  },
+]);
 
 let mainWindow: BrowserWindow | undefined;
 
@@ -71,7 +81,9 @@ async function start() {
   const userData = app.getPath("userData");
   const journalDir = path.join(userData, "history");
   const settingsFile = path.join(userData, SETTINGS_FILE);
-  const uiUrl = pathToFileURL(path.join(root, "dist/index.html")).href;
+  const dist = path.join(root, "dist");
+  const uiUrl = APP_URL;
+  protocol.handle(APP_SCHEME, (request) => serveApp(request.url, dist));
 
   log.info(
     `Organtic ${app.getVersion()} on ${process.platform} ${process.arch} ${process.getSystemVersion()}, Electron ${process.versions.electron}`,
