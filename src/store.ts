@@ -15,7 +15,15 @@ import type {
 } from "../core/types.ts";
 import { demoApi } from "./demo.ts";
 
-export const api: MediaApi = window.organtic ?? demoApi;
+/**
+ * What the store talks to. The browser stand-in by default, so this module reaches for no
+ * window of its own and can be driven by its own tests; `src/main.ts` hands it the desktop
+ * bridge when the app has one.
+ */
+export let api: MediaApi = demoApi;
+export function useApi(next: MediaApi) {
+  api = next;
+}
 
 export type Page = "add" | "review" | "preview" | "history" | "settings";
 export type Filter = "all" | "todo" | "confirmed";
