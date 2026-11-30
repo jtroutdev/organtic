@@ -23,19 +23,34 @@ test("the log writes the home folder as ~, and not a longer name that starts the
   assert.equal(log.shown(file), file.replace("/home/sam", "~"));
 });
 
-test("the log hides every token and key it was given, and ignores empty ones", async (t) => {
+test("the log hides every token and key long enough to be one, and ignores the rest", async (t) => {
   const dir = await folder(t);
   const file = path.join(dir, "organtic.log");
   const log = new AppLog({ file, home: "/home/sam", now: fixed });
   log.secret("eyJhbGciOiJIUzI1NiJ9.secret");
   log.secret("");
-  log.secret("  4321  ");
-  log.error("search", "Refused eyJhbGciOiJIUzI1NiJ9.secret with pin 4321");
+  log.secret("  a-whole-tvdb-key  ");
+  log.error("search", "Refused eyJhbGciOiJIUzI1NiJ9.secret with key a-whole-tvdb-key");
   log.info("plain text stays");
   const text = await fs.readFile(file, "utf8");
-  assert.match(text, /Refused \[hidden\] with pin \[hidden\]/);
-  assert.doesNotMatch(text, /eyJ|4321/);
+  assert.match(text, /Refused \[hidden\] with key \[hidden\]/);
+  assert.doesNotMatch(text, /eyJ|tvdb-key/);
   assert.match(text, /INFO plain text stays/);
+});
+
+test("something too short to be a key is not scrubbed out of everything else", async (t) => {
+  const dir = await folder(t);
+  const file = path.join(dir, "organtic.log");
+  const log = new AppLog({ file, home: "/home/sam", now: fixed });
+  // A four-digit TVDB PIN, or a word typed into the wrong box. Hiding every occurrence of
+  // these would blank parts of dates, paths and stack lines and leave a log nobody can read.
+  for (const value of ["2026", "http", "error", "/home"]) log.secret(value);
+  log.error("search", "at /home/sam/Films/2026/x.mkv:2026 an error from http");
+  const text = await fs.readFile(file, "utf8");
+  assert.doesNotMatch(text, /\[hidden\]/);
+  assert.match(text, /at ~\/Films\/2026\/x\.mkv:2026 an error from http/);
+  // The date the entry was written is still there to read.
+  assert.match(text, /^2026-11-12T/m);
 });
 
 test("a stack is kept, indented under its entry", async (t) => {
