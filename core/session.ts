@@ -1,6 +1,8 @@
 import { groupFiles, rankCandidates } from "./group.ts";
 import { renderTemplate } from "./naming.ts";
-import { isInside, relativeTo } from "./paths.ts";
+// Paths are handled as text so this module needs nothing from Node.
+import { episodeNumberErrors } from "./parse.ts";
+import { isInside, parentOf, relativeTo, separatorOf } from "./paths.ts";
 import type { Providers } from "./providers.ts";
 import type {
   AppSettings,
@@ -98,9 +100,6 @@ const PICTURE = /\.(jpe?g|png|webp|tbn)$/i;
 const messageOf = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 const two = (value: number) => String(value).padStart(2, "0");
-// Paths are handled as text so this module needs nothing from Node.
-const separatorOf = (value: string) => (value.includes("\\") ? "\\" : "/");
-const parentOf = (value: string) => value.replace(/[\\/]?[^\\/]*$/, "");
 const extensionOf = (value: string) =>
   (/\.[^.\\/]+$/.exec(value)?.[0] ?? "").toLowerCase();
 
@@ -613,22 +612,13 @@ export class Session {
     const owner = this.ownerOf.get(fileId);
     const group = owner === undefined ? undefined : this.groups.get(owner);
     if (!file || !group) throw new Error("That file is no longer in the queue.");
-    // The window's request is not trusted to be whole, whatever its type says.
+    // The window's request is not trusted to be whole, whatever its type says; the rules are
+    // stated once, in core/parse.ts, and the window marks its own fields with the same ones.
     // oxlint-disable-next-line typescript/no-useless-default-assignment
     const { season = null, episode, episodeEnd = null } = numbers ?? {};
-    const whole = (value: unknown, min: number, max: number): value is number =>
-      typeof value === "number" &&
-      Number.isInteger(value) &&
-      value >= min &&
-      value <= max;
-    if (season !== null && !whole(season, 0, 999))
-      throw new Error("Enter a season from 0 to 999, or leave it empty.");
-    if (!whole(episode, 1, 9999))
-      throw new Error("Enter an episode number from 1 to 9999.");
-    if (episodeEnd !== null && !whole(episodeEnd, episode + 1, episode + 20))
-      throw new Error(
-        "The last episode must come after the first, at most 20 later.",
-      );
+    const wrong = episodeNumberErrors({ season, episode, episodeEnd });
+    const first = wrong.season || wrong.episode || wrong.episodeEnd;
+    if (first) throw new Error(first);
     // Numbers given by hand replace a date read from the name.
     Object.assign(file.parsed, {
       season,

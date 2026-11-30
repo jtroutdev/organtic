@@ -1,4 +1,5 @@
 import { normalizeTitle } from "./parse.ts";
+import { parentOf as folderOf } from "./paths.ts";
 import type {
   Candidate,
   MediaFile,
@@ -6,7 +7,6 @@ import type {
   RankedCandidate,
 } from "./types.ts";
 
-const folderOf = (path: string) => path.replace(/[\\/][^\\/]*$/, "");
 
 /**
  * A file with no episode marker, named after a show whose numbered episodes sit in the same

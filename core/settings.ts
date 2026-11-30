@@ -1,6 +1,21 @@
 import { PLEX_TEMPLATES, PRESETS, validateTemplate } from "./naming.ts";
 import type { AppSettings } from "./types.ts";
 
+/**
+ * The settings a batch's options are, in the order both Preview and Settings show them. The
+ * wording is each screen's own — Preview's menu is terse, Settings has room to explain — but the
+ * list is stated once, so an option added here has to be worded on both before it type checks.
+ */
+export const BATCH_OPTIONS = [
+  "organize",
+  "subtitles",
+  "sidecars",
+  "nfo",
+  "removeEmpty",
+  "artwork",
+] as const;
+export type BatchOption = (typeof BATCH_OPTIONS)[number];
+
 export const DEFAULT_SETTINGS: AppSettings = {
   preset: "plex",
   templates: { ...PLEX_TEMPLATES },

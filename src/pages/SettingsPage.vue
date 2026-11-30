@@ -6,6 +6,7 @@ import {
   renderTemplate,
   validateTemplate,
 } from "../../core/naming.ts";
+import { BATCH_OPTIONS, type BatchOption } from "../../core/settings.ts";
 import type { MediaLike, NamingPreset } from "../../core/types.ts";
 import ActionButton from "../components/ActionButton.vue";
 import CheckOption from "../components/CheckOption.vue";
@@ -53,15 +54,19 @@ const presets: [NamingPreset, string][] = [
   ["jellyfin", "Jellyfin"],
   ["custom", "Custom"],
 ];
+// Fuller than Preview's wording for the same options, which this page has room for.
+const WORDS: Record<BatchOption, [label: string, note: string]> = {
+  organize: ["Organise into folders", "Off renames each file where it is"],
+  subtitles: ["Rename subtitles too", "Keeps language tags such as .en.forced"],
+  sidecars: ["Move existing NFO files and artwork", "Those named after a video, and a film or season folder's own poster, fanart and NFO"],
+  nfo: ["Write NFO metadata files", "Read by Kodi and Jellyfin, ignored by Plex"],
+  removeEmpty: ["Remove folders left empty after organising", "A folder that still holds anything is kept"],
+  artwork: ["Download posters and backdrops", "Saved as poster and fanart images in each title's folder; existing artwork is never replaced"],
+};
 const toggles = [
   ["skipExtras", "Set samples, trailers and extras aside", "They stay listed under the queue and can be included by hand"],
   ["autoMatch", "Look up matches as soon as files are added", "Suggestions still wait for you to confirm them"],
-  ["organize", "Organise into folders", "Off renames each file where it is"],
-  ["subtitles", "Rename subtitles too", "Keeps language tags such as .en.forced"],
-  ["sidecars", "Move existing NFO files and artwork", "Those named after a video, and a film or season folder's own poster, fanart and NFO"],
-  ["nfo", "Write NFO metadata files", "Read by Kodi and Jellyfin, ignored by Plex"],
-  ["removeEmpty", "Remove folders left empty after organising", "A folder that still holds anything is kept"],
-  ["artwork", "Download posters and backdrops", "Saved as poster and fanart images in each title's folder; existing artwork is never replaced"],
+  ...BATCH_OPTIONS.map((key) => [key, WORDS[key][0], WORDS[key][1]] as const),
 ] as const;
 
 // Templates are edited as a draft and saved together, so a half-typed one is never used.

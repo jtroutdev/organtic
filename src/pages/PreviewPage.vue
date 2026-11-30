@@ -4,6 +4,7 @@ import type { PreviewItem } from "../../core/types.ts";
 import ActionButton from "../components/ActionButton.vue";
 import GroupHeading from "../components/GroupHeading.vue";
 import IssueText from "../components/IssueText.vue";
+import { BATCH_OPTIONS, type BatchOption } from "../../core/settings.ts";
 import ListItem from "../components/ListItem.vue";
 import NoticeBanner from "../components/NoticeBanner.vue";
 import OptionsMenu from "../components/OptionsMenu.vue";
@@ -88,16 +89,22 @@ const rows = computed<Row[]>(() => {
   }
   return out;
 });
-const options = [
-  ["organize", "Organise into folders", "Off renames each file where it is"],
-  ["subtitles", "Rename subtitles", "Keeps language tags such as .en.forced"],
-  ["sidecars", "Move NFO and artwork", "Those named after a video, or describing its folder"],
-  ["nfo", "Write NFO files", "Read by Kodi and Jellyfin, ignored by Plex"],
-  ["removeEmpty", "Remove empty folders", "Only folders left with nothing in them"],
-  ["artwork", "Download artwork", "Posters and backdrops, saved in each title's folder; needs organising into folders"],
-] as const;
+// Terser than Settings' wording for the same options, which this menu has no room for.
+const WORDS: Record<BatchOption, [label: string, note: string]> = {
+  organize: ["Organise into folders", "Off renames each file where it is"],
+  subtitles: ["Rename subtitles", "Keeps language tags such as .en.forced"],
+  sidecars: ["Move NFO and artwork", "Those named after a video, or describing its folder"],
+  nfo: ["Write NFO files", "Read by Kodi and Jellyfin, ignored by Plex"],
+  removeEmpty: ["Remove empty folders", "Only folders left with nothing in them"],
+  artwork: ["Download artwork", "Posters and backdrops, saved in each title's folder; needs organising into folders"],
+};
 const menu = computed(() =>
-  options.map(([key, label, note]) => ({ key, label, note, checked: store.settings[key] })),
+  BATCH_OPTIONS.map((key) => ({
+    key,
+    label: WORDS[key][0],
+    note: WORDS[key][1],
+    checked: store.settings[key],
+  })),
 );
 /** What the batch will do, as counts; a kind of change with none is left out. */
 const stats = computed(() => {
@@ -118,7 +125,7 @@ const stats = computed(() => {
     .map(([count, label]) => [count, label] as const);
 });
 async function toggle(key: string, box: HTMLInputElement) {
-  const name = key as (typeof options)[number][0];
+  const name = key as BatchOption;
   // A change made while another is being saved is put back, so the tick never disagrees with the setting.
   if (store.busy || !(await saveSettings({ [name]: box.checked })))
     box.checked = store.settings[name];

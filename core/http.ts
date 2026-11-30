@@ -44,6 +44,36 @@ export async function readTextLimited(
   return text + decoder.decode();
 }
 
+/**
+ * The reply's bytes, with the same limit, for a reply that is not text. Returned as the chunks
+ * that arrived, so the caller joins them however it needs to.
+ */
+export async function readBytesLimited(
+  response: Response,
+  host: string,
+  limit = JSON_LIMIT,
+): Promise<Uint8Array[]> {
+  if (Number(response.headers.get("content-length")) > limit) {
+    await response.body?.cancel();
+    throw new ReplyTooLarge(host);
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return [];
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > limit) {
+      await reader.cancel();
+      throw new ReplyTooLarge(host);
+    }
+    chunks.push(value);
+  }
+  return chunks;
+}
+
 /** The reply's JSON, read with the same limit. Invalid JSON throws a `SyntaxError`. */
 export async function readJsonLimited(
   response: Response,

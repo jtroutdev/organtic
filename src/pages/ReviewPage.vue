@@ -29,6 +29,7 @@ import TextInput from "../components/TextInput.vue";
 import TickBox from "../components/TickBox.vue";
 import ViewTab from "../components/ViewTab.vue";
 import WebLink from "../components/WebLink.vue";
+import { episodeNumberErrors } from "../../core/parse.ts";
 import { focusOn, vFocus } from "../focus.ts";
 import { vTip } from "../tip.ts";
 import {
@@ -41,6 +42,7 @@ import {
   filtered,
   go,
   idOf,
+  messageOf,
   nameOf,
   plural,
   run,
@@ -285,30 +287,22 @@ watch(
 const editing = ref<string | null>(null);
 const numbers = ref({ season: "", episode: "", episodeEnd: "" });
 // The session's own rules, applied here so a wrong number is marked at the field it was typed in.
+// They are stated once, in core/parse.ts, and the session refuses the same values.
 // Nothing is marked until a save has been tried.
 const numbersTried = ref(false);
-const numberErrors = computed(() => {
-  const text = (value: string | number) => String(value).trim();
-  const whole = (value: string, min: number, max: number) =>
-    /^\d+$/.test(value) && Number(value) >= min && Number(value) <= max;
-  const [season, episode, episodeEnd] = [
-    text(numbers.value.season),
-    text(numbers.value.episode),
-    text(numbers.value.episodeEnd),
-  ];
-  const first = whole(episode, 1, 9999);
-  return {
-    season:
-      season === "" || whole(season, 0, 999)
-        ? ""
-        : "Enter a season from 0 to 999, or leave it empty.",
-    episode: first ? "" : "Enter an episode number from 1 to 9999.",
-    episodeEnd:
-      episodeEnd === "" || !first || whole(episodeEnd, Number(episode) + 1, Number(episode) + 20)
-        ? ""
-        : "The last episode must come after the first, at most 20 later.",
-  };
-});
+/** A typed field as a number: empty is null, and anything but digits is refused by the rules. */
+const typed = (value: string | number) => {
+  const text = String(value).trim();
+  if (text === "") return null;
+  return /^\d+$/.test(text) ? Number(text) : Number.NaN;
+};
+const numberErrors = computed(() =>
+  episodeNumberErrors({
+    season: typed(numbers.value.season),
+    episode: typed(numbers.value.episode),
+    episodeEnd: typed(numbers.value.episodeEnd),
+  }),
+);
 const numbersError = computed(
   () =>
     (numbersTried.value &&
@@ -417,8 +411,6 @@ function closeEdit(fileId: string) {
   void focusOn(`[data-file="${fileId}"] .ep`);
 }
 async function saveNumbers(fileId: string, thenNext = false) {
-  const value = (text: string | number) =>
-    String(text).trim() === "" ? null : Number(text);
   const { season, episode, episodeEnd } = numbers.value;
   store.error = "";
   numbersTried.value = true;
@@ -428,19 +420,16 @@ async function saveNumbers(fileId: string, thenNext = false) {
   }
   try {
     await api.setEpisode(fileId, {
-      season: value(season),
-      episode: value(episode),
-      episodeEnd: value(episodeEnd),
+      season: typed(season),
+      episode: typed(episode)!,
+      episodeEnd: typed(episodeEnd),
     });
     announce("Season and episode updated.");
     if (thenNext) await onward(fileId);
     else closeEdit(fileId);
   } catch (error) {
     // Keep the form open so the numbers can be fixed.
-    store.error = (error instanceof Error ? error.message : String(error)).replace(
-      /^Error invoking remote method '[^']+': (?:Error: )?/,
-      "",
-    );
+    store.error = messageOf(error);
   }
 }
 const setNumbering = (numbering: Catalogue) =>

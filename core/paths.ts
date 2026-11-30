@@ -11,6 +11,19 @@ export function commonFolder(paths: readonly string[]): string {
   return /^([A-Za-z]:)?[\\/]?$/.test(shared) ? "" : shared;
 }
 
+/**
+ * The folder a path is in, without a trailing separator. A name with no folder in it gives an
+ * empty string, and a path that already ends in a separator loses its last segment.
+ */
+export function parentOf(value: string): string {
+  return value.replace(/[\\/]?[^\\/]*$/, "");
+}
+
+/** Which separator a path is written with: a backslash only if it holds one. */
+export function separatorOf(value: string): "\\" | "/" {
+  return value.includes("\\") ? "\\" : "/";
+}
+
 /** A path without the separators it ends with, so a folder compares the same written either way. */
 const trimmed = (value: string) => value.replace(/[\\/]+$/, "");
 
