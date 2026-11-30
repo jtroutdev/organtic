@@ -159,7 +159,11 @@ async function catalogue(url: URL): Promise<Response> {
 const WORDS = ["Amber", "Birch", "Cobalt", "Dune", "Ember", "Fable", "Garnet", "Harbor", "Ivory", "Juniper", "Kestrel", "Lantern", "Meadow", "Nimbus", "Orchid", "Pebble", "Quarry", "Raven", "Saffron", "Thistle", "Umber", "Velvet", "Willow", "Yarrow", "Zephyr", "Alder", "Bramble", "Cinder", "Drift", "Echo", "Fennel", "Glacier", "Hollow", "Indigo", "Jasper", "Kelp", "Lumen", "Marble", "Nettle", "Opal"];
 function generatedFiles() {
   const shows = Math.min(
-    Number(new URLSearchParams(globalThis.location?.search).get("shows")) || 0,
+    Number(
+      new URLSearchParams(
+        (globalThis as { location?: { search?: string } }).location?.search,
+      ).get("shows"),
+    ) || 0,
     WORDS.length * (WORDS.length - 1),
   );
   const files: string[] = [];

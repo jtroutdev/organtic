@@ -17,5 +17,5 @@
     "types": ["node"],
     "noEmit": true
   },
-  "include": ["core", "desktop", "tests", "scripts/*.ts"]
+  "include": ["core", "desktop", "tests", "scripts/*.ts", "src/globals.d.ts"]
 }
