@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("organtic", {
   ...Object.fromEntries(
     [
       "load",
+      "restoreQueue",
       "addFiles",
       "addFolder",
       "search",

@@ -11,6 +11,7 @@ import type {
   SearchRequest,
   SourcesState,
 } from "./types.ts";
+import type { RestoreReport, SavedQueueSummary } from "./savedQueue.ts";
 
 export type ReferenceKey = "tmdb" | "token" | "tvmaze" | "license" | "tvdb" | "tvdbHome" | "kitsu";
 
@@ -37,7 +38,14 @@ export interface MediaApi {
     about: AboutState;
     /** Something the person should know from start-up, such as saved settings that could not be read. */
     notice?: string;
+    /** The queue the last run saved, while it can still be restored; null when there is none. */
+    saved: SavedQueueSummary | null;
   }>;
+  /**
+   * Brings back the queue the last run saved: its files found again, its groups, and the
+   * choices made in them. Confirmed groups are looked up again with their match.
+   */
+  restoreQueue(): Promise<RestoreReport>;
   onQueue(listener: (update: QueueUpdate) => void): void;
   /** How far a running batch or undo has got, a few times a second while it runs. */
   onProgress(listener: (progress: BatchProgress) => void): void;

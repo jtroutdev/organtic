@@ -1,3 +1,4 @@
+import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_SETTINGS, mergeSettings } from "../core/settings.ts";
@@ -46,11 +47,19 @@ export async function readSettings(file: string): Promise<ReadSettings> {
  * written in full to a temporary file beside it, flushed, then renamed over it.
  */
 export async function writeSettings(file: string, settings: AppSettings) {
-  await fs.mkdir(path.dirname(file), { recursive: true });
+  await writeAtomically(file, JSON.stringify(settings, null, 2));
+}
+
+/**
+ * Writes a file in the user data folder so a crash part-way leaves the old file or the new one:
+ * in full to a temporary file beside it, for its owner alone, flushed, then renamed over it.
+ */
+export async function writeAtomically(file: string, text: string) {
+  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${process.pid}.tmp`;
   const handle = await fs.open(temporary, "w", 0o600);
   try {
-    await handle.writeFile(JSON.stringify(settings, null, 2));
+    await handle.writeFile(text);
     await handle.sync();
   } finally {
     await handle.close();
@@ -59,6 +68,26 @@ export async function writeSettings(file: string, settings: AppSettings) {
     await fs.rename(temporary, file);
   } catch (error) {
     await fs.rm(temporary, { force: true });
+    throw error;
+  }
+}
+
+/** The same, for the last moment before the app quits, when nothing asynchronous may finish. */
+export function writeAtomicallyNow(file: string, text: string) {
+  fsSync.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  // Not the asynchronous write's name: one of those may still be on its way.
+  const temporary = `${file}.${process.pid}.now.tmp`;
+  const handle = fsSync.openSync(temporary, "w", 0o600);
+  try {
+    fsSync.writeFileSync(handle, text);
+    fsSync.fsyncSync(handle);
+  } finally {
+    fsSync.closeSync(handle);
+  }
+  try {
+    fsSync.renameSync(temporary, file);
+  } catch (error) {
+    fsSync.rmSync(temporary, { force: true });
     throw error;
   }
 }

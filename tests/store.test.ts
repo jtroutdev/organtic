@@ -7,6 +7,8 @@ import {
   go,
   init,
   loadHistory,
+  restoreProblems,
+  restoreQueue,
   run,
   selectNext,
   showBatch,
@@ -209,4 +211,46 @@ test("Preview is built again for a change to a confirmed group, not for a lookup
   sendUpdate({ groups: [], order: ["a"], lookups: null });
   await settle();
   assert.equal(previews(), 2);
+});
+
+test("a restore says in words what could not come back as it was, and is offered once", async () => {
+  assert.equal(
+    restoreProblems({ groups: 2, files: 5, missing: [], changed: [], destinations: [] }),
+    "",
+  );
+  assert.equal(
+    restoreProblems({
+      groups: 2,
+      files: 5,
+      missing: ["/m/a.mkv", "/m/b.mkv", "C:\\m\\c.mkv", "/m/d.mkv"].map((path) => ({ path, reason: "gone" })),
+      changed: ["/m/e.mkv"],
+      destinations: ["Severance", "Arrival"],
+    }),
+    "4 files from the saved queue were not found again and are left out: a.mkv, b.mkv, c.mkv and 1 more. " +
+      "1 file changed since the queue was saved, so any numbers corrected by hand for it were dropped: e.mkv. " +
+      "The folder chosen for Severance and Arrival is gone or on another drive, so they are organised where their files were added from.",
+  );
+
+  fakeApi({
+    load: async () => ({
+      queue: { groups: [], skipped: [], unread: [], lookups: null },
+      settings: store.settings,
+      sources: { tmdb: "none", tvdb: "none", canSave: false },
+      about: { version: "test", logFile: null },
+      saved: { savedAt: "2026-12-04T21:14:00.000Z", groups: 1, files: 2, confirmed: 1 },
+    }),
+    restoreQueue: async () => ({
+      groups: 1,
+      files: 1,
+      missing: [{ path: "/m/a.mkv", reason: "gone" }],
+      changed: [],
+      destinations: [],
+    }),
+  });
+  await init();
+  assert.equal(store.saved?.files, 2);
+  await restoreQueue();
+  assert.equal(store.saved, null);
+  assert.equal(store.page, "review");
+  assert.match(store.startNotice, /^1 file from the saved queue was not found again and is left out: a\.mkv\.$/);
 });

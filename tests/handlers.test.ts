@@ -11,6 +11,8 @@ import { createPlan, applyPlan } from "../core/files.ts";
 import { DEFAULT_SETTINGS } from "../core/settings.ts";
 import { AppLog } from "../desktop/appLog.ts";
 import { ExitGuard } from "../desktop/exitGuard.ts";
+import { QUEUE_FILE, QueueSaver } from "../desktop/queueFile.ts";
+import type { SavedQueue } from "../core/savedQueue.ts";
 import { registerHandlers, SETTINGS_FILE, LAST_FOLDER_FILE } from "../desktop/handlers.ts";
 import type { AppWindow, Sender } from "../desktop/handlers.ts";
 import { Keys, TOKEN_FILE, TVDB_FILE } from "../desktop/keys.ts";
@@ -28,7 +30,7 @@ type Listener = (event: Sender, ...args: unknown[]) => Promise<unknown>;
  */
 async function setup(
   t: TestContext,
-  options: { keychain?: Keychain; notice?: string } = {},
+  options: { keychain?: Keychain; notice?: string; offered?: SavedQueue } = {},
 ) {
   const userData = await fs.mkdtemp(path.join(os.tmpdir(), "organtic-handlers-"));
   t.after(() => fs.rm(userData, { recursive: true, force: true }));
@@ -64,6 +66,9 @@ async function setup(
     defer: (flush) => flush(),
   });
   const guard = new ExitGuard({ ask: async () => "keep", exit: () => {} });
+  const queue = options.offered
+    ? new QueueSaver({ file: path.join(userData, QUEUE_FILE), session, offered: options.offered })
+    : undefined;
   const animeMap = { enabled: DEFAULT_SETTINGS.animeSeasons };
 
   await registerHandlers({
@@ -88,6 +93,7 @@ async function setup(
     version: "0.1.0",
     settings: DEFAULT_SETTINGS,
     ...(options.notice ? { notice: options.notice } : {}),
+    ...(queue ? { queue } : {}),
   });
 
   const fromWindow: Sender = { sender: window.webContents, senderFrame: mainFrame };
@@ -335,4 +341,58 @@ test("an argument of the wrong type is refused before it is used", async (t) => 
   assert.deepEqual(session.state().groups, []);
   const log = await logged();
   for (const [name] of refusals) assert.match(log, new RegExp(name));
+});
+
+test("the saved queue is offered on load, restored once, and its files and folders checked", async (t) => {
+  const media = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "organtic-media-")));
+  t.after(() => fs.rm(media, { recursive: true, force: true }));
+  for (const name of ["Show.S01E01.mkv", "Show.S01E02.mkv"]) await fs.writeFile(path.join(media, name), "video");
+  const offered: SavedQueue = {
+    version: 1,
+    savedAt: "2026-12-04T21:14:00.000Z",
+    groups: [
+      {
+        key: "tv:show",
+        kind: "tv",
+        anime: false,
+        parsedTitle: "Show",
+        query: "Show",
+        year: null,
+        numbering: "tmdb",
+        destination: path.join(media, "gone"),
+        files: ["Show.S01E01.mkv", "Show.S01E02.mkv", "Show.S01E03.mkv"].map((name) => ({
+          path: path.join(media, name),
+          root: media,
+          size: 5,
+        })),
+      },
+    ],
+    skipped: [],
+  };
+  const { call, session } = await setup(t, { offered });
+  const loaded = (await call("load")) as { saved: unknown };
+  assert.deepEqual(loaded.saved, { savedAt: offered.savedAt, groups: 1, files: 3, confirmed: 0 });
+
+  const report = await call("restoreQueue");
+  assert.deepEqual(report, {
+    groups: 1,
+    files: 2,
+    missing: [{ path: path.join(media, "Show.S01E03.mkv"), reason: "It is no longer there" }],
+    changed: [],
+    destinations: ["Show"],
+  });
+  const [group] = session.state().groups;
+  assert.deepEqual(group?.files.map((file) => file.path), [
+    path.join(media, "Show.S01E01.mkv"),
+    path.join(media, "Show.S01E02.mkv"),
+  ]);
+  assert.equal(group?.destinationChanged, false);
+  assert.equal(((await call("load")) as { saved: unknown }).saved, null);
+  await assert.rejects(call("restoreQueue"), /no saved queue/);
+});
+
+test("with no saved queue there is nothing to offer or restore", async (t) => {
+  const { call } = await setup(t);
+  assert.equal(((await call("load")) as { saved: unknown }).saved, null);
+  await assert.rejects(call("restoreQueue"), /no saved queue/);
 });

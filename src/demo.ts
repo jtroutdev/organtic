@@ -407,7 +407,12 @@ export const demoApi: MediaApi = {
       settings,
       sources,
       about: { version: __APP_VERSION__, logFile: null },
+      // The preview keeps nothing between visits.
+      saved: null,
     };
+  },
+  async restoreQueue() {
+    throw new Error("The browser preview keeps no queue between visits.");
   },
   onQueue: (listener) => void listeners.push(listener),
   onProgress: (listener) => void progressListeners.push(listener),

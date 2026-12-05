@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { applyPlan, createPlan, scanPaths } from "../core/files.ts";
+import { applyPlan, createPlan, scanPaths, scanSaved } from "../core/files.ts";
+import { readSavedQueue } from "../core/savedQueue.ts";
+import type { SavedQueue } from "../core/savedQueue.ts";
 import { applyQueueUpdate } from "../core/queueUpdate.ts";
 import { Providers } from "../core/providers.ts";
 import { Session } from "../core/session.ts";
@@ -1035,4 +1037,115 @@ test("a file's group is found from the index after merges, splits and removals",
     /no longer in the queue/,
   );
   await assert.rejects(session.moveFiles([dropped], split), /no longer in the queue/);
+});
+
+/** The queue's choices as written to disk and read back, as the app does across a restart. */
+const throughDisk = (session: Session): SavedQueue =>
+  readSavedQueue(JSON.parse(JSON.stringify({ ...session.saved(), savedAt: "2026-12-04T21:14:00.000Z" })));
+
+/** A new session, as after a restart, and what restoring the saved queue into it reports. */
+async function restart(dir: string, saved: SavedQueue, settings: Partial<AppSettings> = {}) {
+  const providers = new Providers({ fetcher: tmdb });
+  providers.setToken("test");
+  const session = new Session({
+    providers,
+    settings: mergeSettings(settings),
+    planner: { createPlan, applyPlan: (plan) => applyPlan(plan, path.join(dir, ".journals")) },
+    defer: (flush) => flush(),
+  });
+  const scan = await scanSaved([...saved.groups.flatMap((group) => group.files), ...saved.skipped]);
+  const report = await session.restore(saved, scan);
+  const group = (title: string) => session.state().groups.find((g) => g.parsedTitle === title)!;
+  return { session, report, group };
+}
+
+test("the queue's choices are saved and come back after a restart", async (t) => {
+  const { session, group, dir } = await setup(t, [
+    "in/Severance.S01E01.mkv",
+    "in/Severance.S01E09.mkv",
+    "in/Solaris.mkv",
+    "in/Arrival.2016.mkv",
+    "in/Arrival.2016-sample.mkv",
+    "in/Arrival.2016.720p-sample.mkv",
+  ]);
+  const severance = group("Severance");
+  session.confirm(severance.key);
+  await session.setEpisode(severance.files[1]!.id, { season: 1, episode: 2, episodeEnd: 3 });
+  session.exclude(severance.files[0]!.id, true);
+  await fs.mkdir(path.join(dir, "library"));
+  session.setDestination(severance.key, path.join(dir, "library"));
+  // Solaris has two equal results; the person chooses the 2002 film.
+  await session.choose(group("Solaris").key, 1);
+  await session.include(session.state().skipped[0]!.id);
+  // Arrival is suggested and not confirmed, so only its files are saved.
+  assert.equal(group("Arrival").status, "suggested");
+
+  const saved = throughDisk(session);
+  assert.deepEqual(
+    saved.groups.map((item) => [item.parsedTitle, item.match?.candidate.id ?? null]),
+    [["Arrival", null], ["Severance", 95396], ["Solaris", 2103]],
+  );
+  assert.equal(saved.skipped.length, 1, "the sample nobody included is saved as set aside");
+
+  const restored = await restart(dir, saved);
+  assert.deepEqual(restored.report, { groups: 3, files: 6, missing: [], changed: [], destinations: [] });
+  const back = restored.group("Severance");
+  assert.equal(back.status, "confirmed");
+  assert.equal(back.destination, path.join(dir, "library"));
+  assert.deepEqual(
+    back.files.map((file) => [file.label, file.excluded, file.issue]),
+    [["S01E01", true, null], ["S01E02-E03", false, null]],
+  );
+  const solaris = restored.group("Solaris");
+  assert.equal(solaris.status, "confirmed");
+  assert.equal(solaris.candidates[solaris.chosen!]!.year, 2002);
+  assert.equal(restored.group("Arrival").status, "suggested");
+  assert.equal(restored.group("Arrival").files.length, 2, "the included sample stays in its group");
+  assert.equal(restored.session.state().skipped.length, 1);
+  // Saved again, it is the same queue.
+  assert.deepEqual(throughDisk(restored.session).groups, saved.groups);
+});
+
+test("a restore says which files are gone or changed, and checks what the save says", async (t) => {
+  const { session, group, dir } = await setup(t, [
+    "Severance.S01E01.mkv",
+    "Severance.S01E09.mkv",
+    "Arrival.2016.mkv",
+  ]);
+  const severance = group("Severance");
+  session.confirmSuggested();
+  await session.setEpisode(severance.files[1]!.id, { season: 1, episode: 2, episodeEnd: null });
+  const saved = throughDisk(session);
+  // An episode order nobody can vouch for: the show lists none, so it is not used.
+  saved.groups[0]!.match!.ordering = "../../account";
+
+  await fs.rm(path.join(dir, "Arrival.2016.mkv"));
+  await fs.appendFile(path.join(dir, "Severance.S01E09.mkv"), " and more");
+  const restored = await restart(dir, saved);
+  assert.deepEqual(restored.report.missing, [
+    { path: path.join(dir, "Arrival.2016.mkv"), reason: "It is no longer there" },
+  ]);
+  assert.deepEqual(restored.report.changed, [path.join(dir, "Severance.S01E09.mkv")]);
+  const back = restored.group("Severance");
+  assert.equal(back.status, "confirmed");
+  assert.equal(back.ordering, null);
+  // The changed file is read from its name again, not with the numbers given for the old one.
+  assert.match(back.files[1]!.issue!, /episode 9 was not found/);
+  assert.equal(restored.session.state().groups.length, 1, "a group with no file left is not restored");
+});
+
+test("a restore into a queue that has the same group keeps both, and skips files already queued", async (t) => {
+  const { session, group, dir } = await setup(t, ["Severance.S01E01.mkv", "Severance.S01E02.mkv"]);
+  session.confirmSuggested();
+  const saved = throughDisk(session);
+  session.remove(group("Severance").key);
+  await session.addFiles(await scanPaths([path.join(dir, "Severance.S01E01.mkv")]));
+  const scan = await scanSaved(saved.groups[0]!.files);
+  const report = await session.restore(saved, scan);
+  assert.deepEqual([report.files, report.missing], [1, []]);
+  const groups = session.state().groups;
+  assert.deepEqual(
+    groups.map((item) => [item.key.startsWith("manual:"), item.files.length, item.status]),
+    [[false, 1, "suggested"], [true, 1, "confirmed"]],
+  );
 });
