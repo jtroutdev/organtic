@@ -10,6 +10,7 @@ import { VIDEO_EXTENSIONS } from "../core/media.ts";
 import { sourcePage } from "../core/providers.ts";
 import {
   scanPaths,
+  scanSaved,
   batchChanges,
   history,
   onSameDrive,
@@ -25,6 +26,7 @@ import type { AppSettings } from "../core/types.ts";
 import type { AppLog } from "./appLog.ts";
 import type { BatchKind, ExitGuard } from "./exitGuard.ts";
 import type { Keys } from "./keys.ts";
+import type { QueueSaver } from "./queueFile.ts";
 import { writeSettings } from "./settingsFile.ts";
 
 /** The pages the window may ask to open in the browser, by name. */
@@ -84,6 +86,8 @@ export type HandlerOptions = {
   settings: AppSettings;
   /** Said once, on the first load: saved settings could not be read. */
   notice?: string;
+  /** Saves the queue's choices, and holds the queue the last run saved until it is restored. */
+  queue?: QueueSaver;
 };
 
 // Handlers receive renderer input. Its types say nothing about what actually arrives, so each
@@ -188,7 +192,38 @@ export async function registerHandlers(options: HandlerOptions): Promise<void> {
       sources: keys.sources(),
       about: { version: options.version, logFile: log.shown(log.file) },
       ...(shown ? { notice: shown } : {}),
+      saved: options.queue?.offer() ?? null,
     };
+  });
+  register("restoreQueue", async () => {
+    const saved = options.queue?.take();
+    if (!saved) throw new Error("There is no saved queue to restore.");
+    // Every saved path is found again as an import would find it; nothing is taken on trust.
+    const scan = await scanSaved([...saved.groups.flatMap((group) => group.files), ...saved.skipped]);
+    const found = new Set(scan.files.map((file) => file.path));
+    // A chosen folder is checked as it was when it was chosen: it is there, and on the same
+    // drive as the group's files. One that is not is dropped, and said.
+    const destinations: string[] = [];
+    for (const group of saved.groups) {
+      if (group.destination === undefined) continue;
+      let chosen: string | undefined;
+      try {
+        if (path.isAbsolute(group.destination)) {
+          const real = await fs.realpath(group.destination);
+          const files = group.files.map((file) => file.path).filter((file) => found.has(file));
+          if ((await fs.stat(real)).isDirectory() && (await onSameDrive(real, files))) chosen = real;
+        }
+      } catch {
+        // Gone, or not readable: dropped below.
+      }
+      if (chosen !== undefined) group.destination = chosen;
+      else {
+        delete group.destination;
+        destinations.push(group.match?.candidate.title ?? (group.parsedTitle || group.query));
+      }
+    }
+    const report = await session.restore(saved, scan);
+    return { ...report, destinations };
   });
   register("addFiles", () => pick(false));
   register("addFolder", () => pick(true));

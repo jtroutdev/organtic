@@ -38,6 +38,7 @@ Organtic is an independent desktop application built with Electron and Vue on a 
   - [Preview](#3-preview)
   - [Apply](#4-apply)
   - [History and Settings](#history-and-settings)
+  - [The saved queue](#the-saved-queue)
   - [Keyboard](#keyboard)
 - [Naming](#naming)
   - [What is read from a file name](#what-is-read-from-a-file-name)
@@ -191,6 +192,16 @@ Closing the window or quitting while a batch is being applied or undone asks fir
 Settings are saved whole or not at all, so a crash while saving cannot leave half a file. If saved settings cannot be read, the app starts with the defaults, says so in a banner, and keeps the old file beside the new one as `settings-unreadable.json`, so a custom template is not lost.
 
 The log file holds what a bug report needs and nothing more: when the app started, its version and system, and each error with its message and the paths it names, your home folder written as `~`. It never holds a token, a key, a list of your files or what a batch did. It is kept to two files of 256 KB. Read it before you send it to anyone. If the app cannot start, it says why and where the log is.
+
+### The saved queue
+
+The queue's choices are saved as you work, so closing Organtic or a crash does not lose an hour of matching. What is saved is which files each group holds, the match you confirmed, the episode order and numbering you chose, the season and episode numbers you corrected, the files you left out or included, and the folder chosen for a group. Matches the app only suggested are not saved; they are looked up again.
+
+When Organtic opens with an empty queue and a saved one is waiting, **Add files** offers it with **Restore queue**, saying when it was saved and how many files and confirmed groups it holds. It is offered rather than restored unasked, so a queue that brings the app down cannot do so at every start. Adding files instead starts a new queue, which takes the saved one's place.
+
+Restoring finds every file again as an import would: a file that has gone, become a link, or left the folder it was added from is listed in a banner and left out, never dropped silently. A file found with a different size keeps its group, but numbers corrected by hand for it are dropped. A chosen folder that is gone, or now on another drive, is dropped and said. Confirmed groups are looked up again with their match.
+
+The queue is saved to `queue.json` in the app's data folder, readable only by you, and removed when the queue is emptied. It holds the paths of your files. A file that cannot be read is kept beside it as `queue-unreadable.json` and the start-up banner says so.
 
 ### Keyboard
 
@@ -423,7 +434,7 @@ By default files are organised into Plex folders (`Show (2022)/Season 01/…`, `
 ## Current limits
 
 - **Not all-or-nothing.** A failure can leave a partially applied batch. History retains the plan for recovery. Undo can also stop partway at a conflict; earlier reversals remain recorded. No all-or-nothing or power-loss durability guarantee is made.
-- **Journals are plain files.** Journal files in Electron's per-user application data directory contain absolute paths and metadata. They are local and not encrypted. Keep them until you no longer need recovery.
+- **Journals are plain files.** Journal files in Electron's per-user application data directory contain absolute paths and metadata. They are local and not encrypted. Keep them until you no longer need recovery. The saved queue, `queue.json`, is beside them and holds the paths of the files in the queue.
 - **One drive per group.** Files are never moved across volumes.
 - **Not supported.** Disc structures, music, and embedded container metadata.
 - **Not yet done.** Installers are unsigned, only Linux has been built locally, and the no-hard-link fallback has not been run on real exFAT or SMB volumes.

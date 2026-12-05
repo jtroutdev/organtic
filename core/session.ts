@@ -4,6 +4,7 @@ import { renderTemplate } from "./naming.ts";
 import { episodeNumberErrors } from "./parse.ts";
 import { isInside, parentOf, relativeTo, separatorOf } from "./paths.ts";
 import type { Providers } from "./providers.ts";
+import type { RestoreReport, SavedFile, SavedGroup, SavedQueue } from "./savedQueue.ts";
 import type {
   AppSettings,
   Candidate,
@@ -111,6 +112,10 @@ const extensionOf = (value: string) =>
 export class Session {
   private files = new Map<string, MediaFile>();
   private excluded = new Set<string>();
+  /** Numbers corrected by hand, by file, so they are saved with the queue's other choices. */
+  private edited = new Map<string, EpisodeNumbers>();
+  /** Files set aside as samples or extras that were moved into the queue by hand. */
+  private included = new Set<string>();
   private unread: QueueState["unread"] = [];
   private groups = new Map<string, Group>();
   /**
@@ -498,11 +503,7 @@ export class Session {
     for (const key of typeof keys === "string" ? [keys] : keys) {
       const group = this.groups.get(key);
       if (!group) continue;
-      for (const id of group.fileIds) {
-        this.files.delete(id);
-        this.excluded.delete(id);
-        this.ownerOf.delete(id);
-      }
+      for (const id of group.fileIds) this.forgetFile(id);
       this.groups.delete(key);
       removed = true;
     }
@@ -514,6 +515,8 @@ export class Session {
     this.groups.clear();
     this.ownerOf.clear();
     this.excluded.clear();
+    this.edited.clear();
+    this.included.clear();
     this.unread = [];
     this.changedAll();
   }
@@ -523,6 +526,7 @@ export class Session {
     const file = this.files.get(fileId);
     if (!file?.parsed.skip) return;
     file.parsed.skip = null;
+    this.included.add(fileId);
     await this.place([file]);
   }
 
@@ -627,6 +631,7 @@ export class Session {
       airDate: null,
       episodeTitle: null,
     });
+    this.edited.set(fileId, { season, episode, episodeEnd });
     if (group.chosen === null) this.changed(group);
     else await this.resolve(group);
   }
@@ -637,6 +642,15 @@ export class Session {
     if (folder === null) delete group.destination;
     else group.destination = folder;
     this.changed(group);
+  }
+
+  /** Everything the queue knows about one file, gone with it. */
+  private forgetFile(fileId: string) {
+    this.files.delete(fileId);
+    this.excluded.delete(fileId);
+    this.ownerOf.delete(fileId);
+    this.edited.delete(fileId);
+    this.included.delete(fileId);
   }
 
   updateSettings(settings: AppSettings) {
@@ -789,6 +803,15 @@ export class Session {
   ) {
     const candidate = group.candidates[group.chosen ?? -1];
     if (!candidate) return;
+    // A restored group's episode order came from a file, and its id goes into the source's
+    // address, so it is used only once the show's own list of orders names it.
+    if (group.kind === "tv" && group.ordering !== null && !group.orderings.length) {
+      group.orderings = await this.providers.orderings(candidate).catch(() => []);
+      if (!group.orderings.some((item) => item.id === group.ordering)) {
+        group.ordering = null;
+        group.keepNumbers = false;
+      }
+    }
     const files = group.fileIds.map((id) => this.files.get(id)!);
     const results = new Map<string, ResolveResult>();
     try {
@@ -1212,11 +1235,7 @@ export class Session {
   /** Takes a batch's files out of the queue: whether or not every operation ran, their paths can no longer be trusted. */
   private forget(fileIds: string[], renamed: { from: string; to: string }[]) {
     const gone = new Set(fileIds);
-    for (const fileId of gone) {
-      this.files.delete(fileId);
-      this.excluded.delete(fileId);
-      this.ownerOf.delete(fileId);
-    }
+    for (const fileId of gone) this.forgetFile(fileId);
     const left: Group[] = [];
     // Deleting the entry being visited is safe while iterating a Map.
     for (const group of this.groups.values()) {
@@ -1253,5 +1272,154 @@ export class Session {
     for (const group of this.groups.values())
       if (group.destination !== undefined) group.destination = moved(group.destination);
     this.changedAll();
+  }
+
+  // ---- Saving and restoring ----
+
+  /** Whether the queue holds any file, grouped or set aside. */
+  get empty() {
+    return this.files.size === 0;
+  }
+
+  /**
+   * The queue's choices, to be saved and restored after a restart: each group's files, the
+   * match the person confirmed, the numbers they corrected and the files they left out. A
+   * match the lookup suggested but nobody confirmed is not saved; it is looked up again.
+   */
+  saved(): Omit<SavedQueue, "savedAt"> {
+    const fileOf = (id: string): SavedFile => {
+      const file = this.files.get(id)!;
+      const saved: SavedFile = { path: file.path, root: file.root, size: file.size };
+      if (this.excluded.has(id)) saved.excluded = true;
+      if (this.included.has(id)) saved.included = true;
+      const numbers = this.edited.get(id);
+      if (numbers) saved.numbers = { ...numbers };
+      return saved;
+    };
+    const groups = [...this.groups.values()].map((group) => {
+      const saved: SavedGroup = {
+        key: group.key,
+        kind: group.kind,
+        anime: group.anime,
+        parsedTitle: group.parsedTitle,
+        query: group.query,
+        year: group.year,
+        numbering: group.numbering,
+        files: group.fileIds.map(fileOf),
+      };
+      if (group.destination !== undefined) saved.destination = group.destination;
+      // A confirmed group being looked up again, after a correction, is still confirmed.
+      const confirmed =
+        group.status === "confirmed" ||
+        (group.status === "matching" && group.before === "confirmed");
+      const chosen = group.candidates[group.chosen ?? -1];
+      if (confirmed && chosen) {
+        const { fit: _fit, weak: _weak, ...candidate } = chosen;
+        saved.match = { candidate, ordering: group.ordering, keepNumbers: group.keepNumbers };
+      }
+      return saved;
+    });
+    const skipped = [...this.files.values()]
+      .filter((file) => !this.ownerOf.has(file.id))
+      .map((file) => fileOf(file.id));
+    return { version: 1, groups, skipped };
+  }
+
+  /**
+   * Puts saved choices back on files found again by a fresh scan of the saved paths. A saved
+   * file the scan did not find is reported, never silently dropped; one found with another
+   * size keeps its group but loses numbers corrected by hand, which were about the old file.
+   * Nothing from the save is used as a path: only what the scan found is queued. Confirmed
+   * groups are looked up again with their match; the rest are looked up as new imports are.
+   */
+  async restore(saved: SavedQueue, scan: ScanResult): Promise<RestoreReport> {
+    const found = new Map(scan.files.map((file) => [file.path, file]));
+    const why = new Map(scan.unread.map((item) => [item.path, item.reason]));
+    const known = new Set([...this.files.values()].map((file) => file.path));
+    const report: RestoreReport = { groups: 0, files: 0, missing: [], changed: [], destinations: [] };
+    const take = (wanted: SavedFile, grouped: boolean): MediaFile | null => {
+      const file = found.get(wanted.path);
+      if (!file) {
+        if (!known.has(wanted.path))
+          report.missing.push({
+            path: wanted.path,
+            reason: why.get(wanted.path) ?? "It is no longer there under that name",
+          });
+        return null;
+      }
+      // A path saved twice is restored once.
+      found.delete(wanted.path);
+      if (known.has(file.path)) return null;
+      const same = file.size === wanted.size;
+      if (!same) report.changed.push(file.path);
+      // A file that was in a group stays in it, even if it reads as an extra.
+      if (grouped || wanted.included || !this.settings.skipExtras) file.parsed.skip = null;
+      if (wanted.included) this.included.add(file.id);
+      if (wanted.excluded) this.excluded.add(file.id);
+      const numbers = wanted.numbers;
+      if (same && numbers && !Object.values(episodeNumberErrors(numbers)).some(Boolean)) {
+        Object.assign(file.parsed, { ...numbers, airDate: null, episodeTitle: null });
+        this.edited.set(file.id, { ...numbers });
+      }
+      this.files.set(file.id, file);
+      report.files++;
+      return file;
+    };
+    const restored: Group[] = [];
+    for (const wanted of saved.groups) {
+      const files = wanted.files.flatMap((file) => take(file, true) ?? []);
+      if (!files.length) continue;
+      const manual = /^manual:(\d+)$/.exec(wanted.key);
+      if (manual) this.manualGroups = Math.max(this.manualGroups, Number(manual[1]));
+      // A group of the same name already in the queue keeps its key; this one takes a new one.
+      const key = this.groups.has(wanted.key) ? `manual:${++this.manualGroups}` : wanted.key;
+      const group: Group = {
+        key,
+        kind: wanted.kind,
+        anime: wanted.anime,
+        parsedTitle: wanted.parsedTitle,
+        year: wanted.year,
+        fileIds: files.map((file) => file.id),
+        status: "unmatched",
+        reason: "Search to find a match.",
+        candidates: [],
+        chosen: null,
+        query: wanted.query,
+        results: new Map(),
+        orderings: [],
+        ordering: null,
+        keepNumbers: false,
+        numbering: wanted.numbering,
+        lookup: 0,
+      };
+      if (wanted.destination !== undefined) group.destination = wanted.destination;
+      if (wanted.match) {
+        const { candidate } = wanted.match;
+        const [ranked] = rankCandidates({ title: group.query, year: group.year }, [candidate]).ranked;
+        group.candidates = [
+          { ...candidate, fit: ranked?.fit ?? "Confirmed before", weak: (ranked?.score ?? 0) < 0.85 },
+        ];
+        group.chosen = 0;
+        group.status = "confirmed";
+        group.ordering = wanted.match.ordering;
+        group.keepNumbers = wanted.match.keepNumbers;
+      }
+      this.groups.set(key, group);
+      for (const file of files) this.ownerOf.set(file.id, key);
+      restored.push(group);
+      report.groups++;
+    }
+    const loose = saved.skipped.flatMap((file) => take(file, false) ?? []);
+    this.listsChanged = true;
+    this.changed(...restored);
+    await Promise.all([
+      this.schedule(
+        restored.filter((group) => group.chosen !== null || this.settings.autoMatch),
+      ),
+      // Set-aside files go where an import would put them; one that no longer reads as an
+      // extra joins a group.
+      this.place(loose),
+    ]);
+    return report;
   }
 }

@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { VIDEO_EXTENSIONS } from "./media.ts";
 import { parseMediaPath } from "./parse.ts";
 import { ReplyTooLarge, streamBytesLimited } from "./http.ts";
-import { commonFolder } from "./paths.ts";
+import { commonFolder, isInside } from "./paths.ts";
 import {
   createPlan as planWith,
   entriesOf as readNames,
@@ -145,6 +145,72 @@ export async function scanPaths(paths: string[]): Promise<ScanResult> {
     if (root !== undefined) await visit(absolute, root);
   }
   return { files: files.sort((a, b) => a.path.localeCompare(b.path)), unread };
+}
+
+/**
+ * Finds saved files again for a restored queue, each under the folder it was added from. The
+ * saved paths are not trusted: each one is checked as an import checks a file (not a link, a
+ * video, its folder's canonical path) and must still lie inside its folder, which must exist.
+ * What is not found, or fails a check, is listed in `unread` under the path as saved.
+ */
+export async function scanSaved(entries: { path: string; root: string }[]): Promise<ScanResult> {
+  if (entries.length > 20000)
+    throw new Error("Import is limited to 20,000 entries. Choose a smaller folder.");
+  const files: MediaFile[] = [],
+    unread: ScanResult["unread"] = [];
+  const roots = new Map<string, Promise<string | Error>>();
+  const canonicalRoot = (root: string) => {
+    let found = roots.get(root);
+    if (!found) {
+      found = fs.realpath(root).catch((error: unknown) => new Error(PLAIN[codeOf(error)] ?? messageOf(error)));
+      roots.set(root, found);
+    }
+    return found;
+  };
+  const seen = new Set<string>();
+  let count = 0;
+  for (const entry of entries) {
+    if (++count % YIELD_EVERY === 0) await giveWay();
+    const miss = (reason: string) => void unread.push({ path: entry.path, reason });
+    if (!path.isAbsolute(entry.path) || !path.isAbsolute(entry.root)) {
+      miss("The saved path could not be read");
+      continue;
+    }
+    const root = await canonicalRoot(entry.root);
+    if (root instanceof Error) {
+      miss(`The folder it was added from cannot be read: ${root.message}`);
+      continue;
+    }
+    try {
+      const stat = await fs.lstat(entry.path);
+      if (stat.isSymbolicLink()) {
+        miss("A link to another place; links are not followed");
+        continue;
+      }
+      if (!stat.isFile() || !VIDEO_EXTENSIONS.includes(path.extname(entry.path).slice(1).toLowerCase())) {
+        miss("It is no longer a video file");
+        continue;
+      }
+      const canonical = path.join(await fs.realpath(path.dirname(entry.path)), path.basename(entry.path));
+      if (!isInside(canonical, root)) {
+        miss("It is no longer inside the folder it was added from");
+        continue;
+      }
+      if (seen.has(canonical)) continue;
+      seen.add(canonical);
+      files.push({
+        id: randomUUID(),
+        path: canonical,
+        root,
+        name: path.basename(canonical),
+        size: stat.size,
+        parsed: parseMediaPath(canonical, root),
+      });
+    } catch (error) {
+      miss(PLAIN[codeOf(error)] ?? messageOf(error));
+    }
+  }
+  return { files, unread };
 }
 
 /**

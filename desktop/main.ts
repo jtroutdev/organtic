@@ -19,6 +19,7 @@ import { AppLog } from "./appLog.ts";
 import { ExitGuard } from "./exitGuard.ts";
 import { registerHandlers, SETTINGS_FILE } from "./handlers.ts";
 import { Keys } from "./keys.ts";
+import { QUEUE_FILE, QueueSaver, readQueue, UNREADABLE_QUEUE } from "./queueFile.ts";
 import { readSettings, UNREADABLE_NAME } from "./settingsFile.ts";
 import type { BatchKind, ExitChoice } from "./exitGuard.ts";
 
@@ -98,6 +99,17 @@ async function start() {
       : "Your saved settings could not be read, so the defaults are in use.";
   }
 
+  // The queue the last run saved is offered on Add files, not restored unasked, so a queue that
+  // brings the app down cannot do so at every start.
+  const queueRead = await readQueue(path.join(userData, QUEUE_FILE));
+  if (queueRead.problem) {
+    log.error("Reading the saved queue", queueRead.problem);
+    const queueNotice = queueRead.kept
+      ? `The queue saved when Organtic last closed could not be read, so it cannot be restored. The file is kept as ${UNREADABLE_QUEUE} in ${log.shown(userData)}.`
+      : "The queue saved when Organtic last closed could not be read, so it cannot be restored.";
+    notice = notice ? `${notice} ${queueNotice}` : queueNotice;
+  }
+
   const animeMapFile = path.join(userData, "anime-index-2.json");
   const animeMap = new AnimeMap({
     cache: {
@@ -123,6 +135,8 @@ async function start() {
   });
   await keys.load();
 
+  // Given the session once it exists; told of every change to the queue.
+  let queue: QueueSaver | undefined;
   const session = new Session({
     providers,
     settings,
@@ -140,10 +154,22 @@ async function start() {
       applyPlan: (plan, signal, onProgress) =>
         applyPlan(plan, journalDir, undefined, signal, onProgress),
     },
-    onUpdate: (update) => mainWindow?.webContents.send("media:queue", update),
+    onUpdate: (update) => {
+      mainWindow?.webContents.send("media:queue", update);
+      queue?.changed();
+    },
     // About a frame: a burst of lookups reaches the window as one update.
     defer: (flush) => setTimeout(flush, 16),
   });
+
+  queue = new QueueSaver({
+    file: path.join(userData, QUEUE_FILE),
+    session,
+    ...(queueRead.saved ? { offered: queueRead.saved } : {}),
+    onError: (error) => log.error("Saving the queue", error),
+  });
+  // Whatever is still waiting to be saved is written as the app goes.
+  app.on("will-quit", () => queue?.flushNow());
 
   await registerHandlers({
     ipc: ipcMain,
@@ -163,6 +189,7 @@ async function start() {
     guard,
     version: app.getVersion(),
     settings,
+    queue,
     ...(notice ? { notice } : {}),
   });
 

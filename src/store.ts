@@ -1,6 +1,7 @@
 import { reactive } from "vue";
 import type { AboutState, MediaApi } from "../core/api.ts";
 import { applyQueueUpdate } from "../core/queueUpdate.ts";
+import type { RestoreReport, SavedQueueSummary } from "../core/savedQueue.ts";
 import { DEFAULT_SETTINGS } from "../core/settings.ts";
 import type {
   AppSettings,
@@ -52,6 +53,8 @@ export const store = reactive({
   about: { version: "", logFile: null } as AboutState,
   /** Something from start-up the person should know, such as settings that could not be read. */
   startNotice: "",
+  /** The queue the last run saved, while it can still be restored. */
+  saved: null as SavedQueueSummary | null,
   filter: "all" as Filter,
   selected: null as string | null,
   preview: null as PreviewState | null,
@@ -302,6 +305,51 @@ export async function stop() {
   }
 }
 
+/** The file's own name, from a path in either system's form. */
+const fileName = (value: string) => value.split(/[\\/]/).pop() || value;
+/** A few names and how many more, as a sentence ends a list. */
+function some(names: string[]) {
+  const shown = names.slice(0, 3);
+  const rest = names.length - shown.length;
+  if (rest) return `${shown.join(", ")} and ${rest} more`;
+  const last = shown.pop() ?? "";
+  return shown.length ? `${shown.join(", ")} and ${last}` : last;
+}
+
+/** What a restore could not bring back as it was, in words; empty when everything came back. */
+export function restoreProblems(report: RestoreReport): string {
+  return [
+    report.missing.length
+      ? `${plural(report.missing.length, "file")} from the saved queue ${report.missing.length === 1 ? "was" : "were"} not found again and ${report.missing.length === 1 ? "is" : "are"} left out: ${some(report.missing.map((item) => fileName(item.path)))}.`
+      : "",
+    report.changed.length
+      ? `${plural(report.changed.length, "file")} changed since the queue was saved, so any numbers corrected by hand for ${report.changed.length === 1 ? "it were" : "them were"} dropped: ${some(report.changed.map(fileName))}.`
+      : "",
+    report.destinations.length
+      ? `The folder chosen for ${some(report.destinations)} is gone or on another drive, so ${report.destinations.length === 1 ? "it is" : "they are"} organised where ${report.destinations.length === 1 ? "its" : "their"} files were added from.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** Brings back the queue the last run saved, and says what could not come back as it was. */
+export async function restoreQueue() {
+  await go("review");
+  try {
+    const report = await run(() => api.restoreQueue());
+    if (!report) return;
+    announce(
+      `Restored ${plural(report.files, "file")} in ${plural(report.groups, "group")}.`,
+    );
+    const problems = restoreProblems(report);
+    if (problems) store.startNotice = problems;
+  } finally {
+    // Offered once: the saved queue is in the queue now, or could not be read.
+    store.saved = null;
+  }
+}
+
 export async function init() {
   api.onProgress((progress) => {
     // A last report can arrive after the call it belongs to has returned.
@@ -319,6 +367,9 @@ export async function init() {
       !!update.order ||
       update.groups.some((group) => group.status === "confirmed" || shown.has(group.key));
     applyQueueUpdate(store.queue, update);
+    // Adding files starts a new queue, which takes the saved one's place.
+    if (store.saved && (store.queue.groups.length || store.queue.skipped.length))
+      store.saved = null;
     if (affects && store.page === "preview" && !store.applied) void loadPreview();
   });
   const loaded = await run(() => api.load());
@@ -328,4 +379,5 @@ export async function init() {
   store.sources = loaded.sources;
   store.about = loaded.about;
   store.startNotice = loaded.notice ?? "";
+  store.saved = loaded.saved;
 }
