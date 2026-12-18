@@ -963,6 +963,90 @@ test("in a folder of many videos, each subtitle and sidecar goes with the longes
   });
 });
 
+test("subtitles in a Subs folder beside the video go with it, named for their language", async (t) => {
+  const messy = [
+    "Arrival.2016.1080p/Arrival.2016.1080p.mkv",
+    "Arrival.2016.1080p/Subs/2_English.srt",
+    "Arrival.2016.1080p/Subs/3_English.srt",
+    "Arrival.2016.1080p/Subs/4_English SDH.srt",
+    "Arrival.2016.1080p/Subs/5_Spanish.idx",
+    "Arrival.2016.1080p/Subs/5_Spanish.sub",
+    "Severance.S01/Severance.S01E01.mkv",
+    "Severance.S01/Severance.S01E02.mkv",
+    "Severance.S01/Subtitles/Severance.S01E01/2_English.srt",
+    "Severance.S01/Subtitles/Severance.S01E02/2_English.srt",
+    "Severance.S01/Subtitles/Severance.S01E02/Severance.S01E02.fr.srt",
+    "Severance.S01/Subtitles/Severance.S01E01.de.srt",
+    // Two videos share this folder, so a subtitle named after neither stays where it is.
+    "Severance.S01/Subtitles/Stray.srt",
+  ];
+  const lib = await library(t, messy);
+  const plan = await createPlan([
+    { file: lib.byName(messy[0]!), media },
+    { file: lib.byName(messy[6]!), media: episode(1, "Good News About Hell") },
+    { file: lib.byName(messy[7]!), media: episode(2, "Half Loop") },
+  ]);
+  assert.deepEqual(plan.errors, []);
+  await applyPlan(plan, lib.journals);
+  const film = "Arrival (2016)/Arrival (2016)";
+  const show = "Severance (2022)/Season 01/Severance (2022) - ";
+  assert.deepEqual(await tree(lib.dir), [
+    `${film}.en.2.srt`,
+    `${film}.en.sdh.srt`,
+    `${film}.en.srt`,
+    `${film}.es.idx`,
+    `${film}.es.sub`,
+    `${film}.mkv`,
+    `${show}S01E01 - Good News About Hell.de.srt`,
+    `${show}S01E01 - Good News About Hell.en.srt`,
+    `${show}S01E01 - Good News About Hell.mkv`,
+    `${show}S01E02 - Half Loop.en.srt`,
+    `${show}S01E02 - Half Loop.fr.srt`,
+    `${show}S01E02 - Half Loop.mkv`,
+    "Severance.S01/Subtitles/Stray.srt",
+  ]);
+  // The emptied subtitle folders went with the film's release folder.
+  assert.deepEqual((await fs.readdir(lib.dir)).filter((n) => n !== ".journals").sort(), [
+    "Arrival (2016)",
+    "Severance (2022)",
+    "Severance.S01",
+  ]);
+  await undoBatch(plan.id, lib.journals);
+  assert.deepEqual(await tree(lib.dir), [...messy].sort());
+});
+
+test("a video that already has its name still takes its subtitles out of a Subs folder", async (t) => {
+  const tidy = [
+    "Arrival (2016)/Arrival (2016).mkv",
+    "Arrival (2016)/Arrival (2016).en.srt",
+    "Arrival (2016)/Subs/English.srt",
+    "Arrival (2016)/Subs/French.srt",
+  ];
+  const lib = await library(t, tidy);
+  const plan = await createPlan([{ file: lib.byName(tidy[0]!), media }]);
+  assert.deepEqual(plan.errors, []);
+  // Only the subtitles move; what is already in place is left alone.
+  assert.deepEqual(
+    plan.operations.flatMap((op) => (op.type === "move" ? [path.basename(op.source)] : [])),
+    ["English.srt", "French.srt"],
+  );
+  await applyPlan(plan, lib.journals);
+  assert.deepEqual(await tree(lib.dir), [
+    "Arrival (2016)/Arrival (2016).en.2.srt",
+    "Arrival (2016)/Arrival (2016).en.srt",
+    "Arrival (2016)/Arrival (2016).fr.srt",
+    "Arrival (2016)/Arrival (2016).mkv",
+  ]);
+  assert.deepEqual(await fs.readdir(path.join(lib.dir, "Arrival (2016)")).then((n) => n.sort()), [
+    "Arrival (2016).en.2.srt",
+    "Arrival (2016).en.srt",
+    "Arrival (2016).fr.srt",
+    "Arrival (2016).mkv",
+  ]);
+  await undoBatch(plan.id, lib.journals);
+  assert.deepEqual(await tree(lib.dir), [...tidy].sort());
+});
+
 test("a file reached twice in one import is listed once", async (t) => {
   const lib = await library(t, ["Show/Severance.S01E01.mkv"]);
   const { files } = await scanPaths([

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { makeNfo, makeShowNfo } from "../core/media.ts";
+import { makeNfo, makeShowNfo, subtitleTag } from "../core/media.ts";
 import { parseFilename } from "../core/parse.ts";
 import {
   JELLYFIN_TEMPLATES,
@@ -293,4 +293,17 @@ test("the Plex preset names a file named by date by its date, without a TVmaze e
     "Arrival (2016)",
     "Arrival (2016)",
   ]);
+});
+
+test("a subtitle named for itself is tagged with its language and flags", () => {
+  assert.equal(subtitleTag("2_English"), "en");
+  assert.equal(subtitleTag("English"), "en");
+  assert.equal(subtitleTag("eng"), "en");
+  assert.equal(subtitleTag("fr"), "fr");
+  assert.equal(subtitleTag("4_English SDH"), "en.sdh");
+  assert.equal(subtitleTag("Spanish.Forced"), "es.forced");
+  assert.equal(subtitleTag("English CC"), "en.sdh");
+  // A track number alone says nothing; anything else unknown is kept, made safe.
+  assert.equal(subtitleTag("3"), "");
+  assert.equal(subtitleTag("Director's Commentary"), "directors.commentary");
 });
