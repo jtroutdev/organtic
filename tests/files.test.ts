@@ -343,7 +343,7 @@ test("an imported folder that is its title's own folder is renamed, not nested",
   // Everything happens inside the folder under its old name; it takes its new one last.
   assert.deepEqual(
     plan.operations.map((op) => op.type),
-    ["mkdir", "move", "move", "write", "write", "rmdir", "rename"],
+    ["mkdir", "move", "move", "write", "write", "write", "rmdir", "rename"],
   );
   assert.deepEqual(plan.operations.at(-1), {
     type: "rename",
@@ -360,6 +360,8 @@ test("an imported folder that is its title's own folder is renamed, not nested",
     `${show}S01E02 - Part 2.nfo`,
     // Whatever else was in the folder is still in it.
     "Severance (2022)/notes.txt",
+    // The folder is the show's, so its NFO is written there.
+    "Severance (2022)/tvshow.nfo",
   ]);
   assert.deepEqual((await batchChanges(plan.id, lib.journals)).at(-1), {
     type: "rename",
@@ -771,7 +773,7 @@ test("existing NFO files and artwork move with their video or its folder", async
   assert.deepEqual(plan.operations.filter((op) => op.type === "download"), []);
   assert.deepEqual(
     plan.operations.filter((op) => op.type === "write").map((op) => path.basename(op.target)),
-    ["Severance (2022) - S01E01 - One.nfo", "Dune (2021).nfo", "Solaris (1972).nfo"],
+    ["Severance (2022) - S01E01 - One.nfo", "Dune (2021).nfo", "Solaris (1972).nfo", "tvshow.nfo"],
   );
   await applyPlan(plan, lib.journals);
   assert.deepEqual(await tree(lib.dir), [
@@ -792,6 +794,7 @@ test("existing NFO files and artwork move with their video or its folder", async
     "Severance (2022)/Season 01/Severance (2022) - S01E01 - One.mkv",
     "Severance (2022)/Season 01/Severance (2022) - S01E01 - One.nfo",
     "Severance (2022)/Season 01/season01-poster.jpg",
+    "Severance (2022)/tvshow.nfo",
     "Show/Season 1/poster.jpg",
     "Solaris (1972)/Solaris (1972).mkv",
     "Solaris (1972)/Solaris (1972).nfo",
@@ -809,7 +812,7 @@ test("existing NFO files and artwork move with their video or its folder", async
     [".mkv", ".mkv", ".mkv", ".mkv", ".srt"],
   );
   assert.equal(without.operations.filter((op) => op.type === "download").length, 3);
-  assert.equal(without.operations.filter((op) => op.type === "write").length, 4);
+  assert.equal(without.operations.filter((op) => op.type === "write").length, 5);
 });
 
 test("a show's own files follow it only when the whole show is reorganised", async (t) => {
@@ -872,6 +875,34 @@ test("a show's own files follow it only when the whole show is reorganised", asy
   // Turned off, show files stay put.
   const without = await createPlan(selections, { sidecars: false });
   assert.ok(!without.operations.some((op) => op.type === "move" && /tvshow|poster|fanart|banner/.test(op.target)));
+
+  // With NFO files on, the shows that bring their own tvshow.nfo keep it. Andor's stays in
+  // its old folder with the episode left behind, so its new folder gets one.
+  const written = (await createPlan(selections, { nfo: true })).operations
+    .filter((op) => op.type === "write" && path.basename(op.target) === "tvshow.nfo")
+    .map((op) => path.relative(lib.dir, op.target).replaceAll(path.sep, "/"));
+  assert.deepEqual(written, ["Andor (2022)/tvshow.nfo"]);
+  // Moving only the videos, every show's own stays behind and each new folder gets one,
+  // written once however many of its episodes are in the batch.
+  const bare = (await createPlan(selections, { nfo: true, sidecars: false })).operations
+    .filter((op) => op.type === "write" && path.basename(op.target) === "tvshow.nfo");
+  assert.equal(bare.length, 3);
+  // Renamed in place there is no show folder to put one in.
+  assert.ok(
+    !(await createPlan(selections, { nfo: true, organize: false })).operations.some(
+      (op) => path.basename(op.target) === "tvshow.nfo",
+    ),
+  );
+});
+
+test("a tvshow.nfo already in the show's folder is kept", async (t) => {
+  const lib = await library(t, ["Severance (2022)/tvshow.nfo", "Downloads/Severance.S01E01.mkv"]);
+  const plan = await createPlan(
+    [{ file: lib.byName("Downloads/Severance.S01E01.mkv"), media: episode(1, "One") }],
+    { nfo: true },
+  );
+  assert.deepEqual(plan.errors, []);
+  assert.ok(!plan.operations.some((op) => path.basename(op.target) === "tvshow.nfo"));
 });
 
 test("a folder on another drive is told apart from one on the same drive", async (t) => {

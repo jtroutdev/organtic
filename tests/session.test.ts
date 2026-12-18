@@ -210,9 +210,12 @@ test("choosing, searching again and changing settings update the queue", async (
   assert.equal(group("Arival").status, "suggested");
 
   session.updateSettings(mergeSettings({ preset: "jellyfin", organize: false }));
-  assert.equal(group("Arival").files[0]!.target, "Movies/Arrival (2016).mkv");
+  assert.equal(group("Arival").files[0]!.target, "Movies/Arrival (2016) [tmdbid-329865].mkv");
   session.updateSettings(mergeSettings({ preset: "jellyfin" }));
-  assert.equal(group("Arival").files[0]!.target, "Arrival (2016) [tmdbid-329865]/Arrival (2016).mkv");
+  assert.equal(
+    group("Arival").files[0]!.target,
+    "Arrival (2016) [tmdbid-329865]/Arrival (2016) [tmdbid-329865].mkv",
+  );
 
   session.remove(group("Solaris").key);
   assert.equal(session.state().groups.length, 1);

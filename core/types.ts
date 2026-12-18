@@ -70,6 +70,17 @@ export interface Media extends Candidate {
   aired?: string;
   /** Poster of the episode's season, when the provider has one. */
   seasonPosterUrl?: string;
+  /** Each episode of a file that holds more than one, in order, for its NFO. */
+  parts?: EpisodePart[];
+}
+
+/** One episode of a multi-episode file. */
+export interface EpisodePart {
+  episode: number;
+  title: string;
+  overview?: string;
+  aired?: string;
+  id?: number;
 }
 
 /** Enough of a match to format a name; the rest is optional detail. */
