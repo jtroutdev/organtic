@@ -390,7 +390,7 @@ A Kitsu show on Matching has a **Number seasons and episodes as** switch between
 
 | Sidecar | What happens |
 | --- | --- |
-| **Subtitles** | Matching same-stem `.srt`, `.ass`, `.ssa`, `.vtt`, `.sub`, and `.idx` files retain suffixes such as `.en.forced` |
+| **Subtitles** | Matching same-stem `.srt`, `.ass`, `.ssa`, `.vtt`, `.sub`, and `.idx` files retain suffixes such as `.en.forced`. Subtitles in a `Subs` or `Subtitles` folder beside the video come too, loose or in a folder named after the video; one named for itself, such as `2_English.srt`, is named for its language (`.en`, numbered if taken) |
 | **Existing NFO files and artwork** | Move with their video (on by default) |
 | **New NFO files** | Optional Kodi-style XML sidecars |
 | **New artwork** | Optional (off by default) poster, backdrop and season posters |

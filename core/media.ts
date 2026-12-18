@@ -15,6 +15,45 @@ export const VIDEO_EXTENSIONS = [
 ];
 export const SUBTITLE_EXTENSIONS = ["srt", "ass", "ssa", "vtt", "sub", "idx"];
 
+// Language names and ISO 639-2 codes, as releases spell them, to the two-letter codes
+// Plex and Jellyfin both read from a subtitle's name.
+const LANGUAGES: Record<string, string> = {
+  arabic: "ar", ara: "ar", bulgarian: "bg", bul: "bg", chinese: "zh", chi: "zh", zho: "zh",
+  croatian: "hr", hrv: "hr", czech: "cs", cze: "cs", ces: "cs", danish: "da", dan: "da",
+  dutch: "nl", dut: "nl", nld: "nl", english: "en", eng: "en", finnish: "fi", fin: "fi",
+  french: "fr", fre: "fr", fra: "fr", german: "de", ger: "de", deu: "de", greek: "el",
+  gre: "el", ell: "el", hebrew: "he", heb: "he", hindi: "hi", hin: "hi", hungarian: "hu",
+  hun: "hu", indonesian: "id", ind: "id", italian: "it", ita: "it", japanese: "ja", jpn: "ja",
+  korean: "ko", kor: "ko", malay: "ms", may: "ms", msa: "ms", norwegian: "no", nor: "no",
+  persian: "fa", per: "fa", fas: "fa", polish: "pl", pol: "pl", portuguese: "pt", por: "pt",
+  romanian: "ro", rum: "ro", ron: "ro", russian: "ru", rus: "ru", serbian: "sr", srp: "sr",
+  slovak: "sk", slo: "sk", slk: "sk", slovenian: "sl", slv: "sl", spanish: "es", spa: "es",
+  swedish: "sv", swe: "sv", thai: "th", tha: "th", turkish: "tr", tur: "tr", ukrainian: "uk",
+  ukr: "uk", vietnamese: "vi", vie: "vi",
+};
+const LANGUAGE_CODES = new Set(Object.values(LANGUAGES));
+// "hi" is a language code as well as "hearing impaired", so only the longer spellings count.
+const SUBTITLE_FLAGS: Record<string, string> = { forced: "forced", sdh: "sdh", cc: "sdh" };
+
+/**
+ * What a subtitle's own name says, for a name that does not start with its video's:
+ * "2_English" is "en", "English SDH" is "en.sdh", "Commentary" is "commentary". Track
+ * numbers are dropped, and a name that says nothing is "".
+ */
+export function subtitleTag(name: string): string {
+  const words = name
+    .toLowerCase()
+    .replace(/['’]/g, "")
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word && !/^\d+$/.test(word));
+  const language = words
+    .map((word) => LANGUAGES[word] ?? (LANGUAGE_CODES.has(word) ? word : undefined))
+    .find(Boolean);
+  const flags = [...new Set(words.flatMap((word) => SUBTITLE_FLAGS[word] ?? []))];
+  if (language) return [language, ...flags].join(".");
+  return words.join(".");
+}
+
 const XML_ENTITIES: Record<string, string> = {
   "<": "&lt;",
   ">": "&gt;",

@@ -4,7 +4,13 @@
  * so the desktop app plans with the real filesystem and the browser preview plans with its
  * example files, through this one piece of code.
  */
-import { VIDEO_EXTENSIONS, SUBTITLE_EXTENSIONS, makeNfo, makeShowNfo } from "./media.ts";
+import {
+  VIDEO_EXTENSIONS,
+  SUBTITLE_EXTENSIONS,
+  makeNfo,
+  makeShowNfo,
+  subtitleTag,
+} from "./media.ts";
 import { normalizeTitle, parseStem } from "./parse.ts";
 import { nameVersions } from "./versions.ts";
 import { nameOf, PLEX_TEMPLATES, safeName } from "./naming.ts";
@@ -111,6 +117,8 @@ const ARTWORK = [
 
 // Files that describe the video they are named after, beyond subtitles.
 const SIDECAR_EXTENSIONS = ["nfo", "jpg", "jpeg", "png", "webp", "tbn"];
+// A folder beside the videos that holds their subtitles, as many releases ship them.
+const SUBTITLE_FOLDER = /^(subs?|subtitles?)$/i;
 // Files that describe the folder they are in: a film's folder, or one season's.
 const SEASON_ASSET =
   /^season(-?\d{1,3}|-specials|-all)?(-(poster|fanart|banner|landscape|thumb))?\.(jpe?g|png|webp|tbn)$|^season\.nfo$/i;
@@ -278,33 +286,82 @@ export async function createPlan(
   };
   // Per source folder, read once: its subtitles and sidecars under the stem of the video each
   // is named after. A file goes with the longest video name it starts with, so
-  // "Film-2-poster.jpg" belongs to "Film-2.mkv", not "Film.mkv".
-  type Companion = { name: string; ext: string; subtitle: boolean; sidecar: boolean };
+  // "Film-2-poster.jpg" belongs to "Film-2.mkv", not "Film.mkv". `suffix` is what follows
+  // that name (".en.srt"); a subtitle from a Subs folder named for itself ("2_English.srt")
+  // has none, and is named for its language once its video's new name is known.
+  type Companion = {
+    source: string;
+    ext: string;
+    subtitle: boolean;
+    sidecar: boolean;
+    suffix: string | null;
+  };
   const companions = new Map<string, Map<string, Companion[]>>();
   async function companionsOf(dir: string) {
     let owned = companions.get(dir);
     if (owned) return owned;
-    const siblings = await fs.readdir(dir);
+    const entries = await fs.readdir(dir, { withFileTypes: true });
     const videoStems = new Set(
-      siblings.filter((name) => isVideo(name, path)).map((name) => stemOf(name, path)),
+      entries
+        .filter((entry) => !entry.isDirectory() && isVideo(entry.name, path))
+        .map((entry) => stemOf(entry.name, path)),
     );
-    owned = new Map();
-    for (const name of siblings) {
-      const ext = path.extname(name).slice(1).toLowerCase();
-      const subtitle = SUBTITLE_EXTENSIONS.includes(ext);
-      const sidecar = SIDECAR_EXTENSIONS.includes(ext);
-      if (!subtitle && !sidecar) continue;
-      const stem = stemOf(name, path);
-      // The stem itself, then each shorter name it continues with "." (or "-" for a sidecar).
-      let owner = videoStems.has(stem) ? stem : null;
-      for (let at = stem.length - 1; !owner && at > 0; at--)
+    const found = new Map<string, Companion[]>();
+    const claim = (owner: string, companion: Companion) => {
+      const list = found.get(owner) ?? [];
+      list.push(companion);
+      found.set(owner, list);
+    };
+    // The stem itself, then each shorter name it continues with "." (or "-" for a sidecar).
+    const ownerOf = (stem: string, sidecar: boolean) => {
+      if (videoStems.has(stem)) return stem;
+      for (let at = stem.length - 1; at > 0; at--)
         if ((stem[at] === "." || (sidecar && stem[at] === "-")) && videoStems.has(stem.slice(0, at)))
-          owner = stem.slice(0, at);
-      if (owner === null) continue;
-      const list = owned.get(owner) ?? [];
-      list.push({ name, ext, subtitle, sidecar });
-      owned.set(owner, list);
+          return stem.slice(0, at);
+      return null;
+    };
+    const kindOf = (name: string) => {
+      const ext = path.extname(name).slice(1).toLowerCase();
+      return { ext, subtitle: SUBTITLE_EXTENSIONS.includes(ext), sidecar: SIDECAR_EXTENSIONS.includes(ext) };
+    };
+    for (const entry of entries) {
+      if (entry.isDirectory()) continue;
+      const kind = kindOf(entry.name);
+      if (!kind.subtitle && !kind.sidecar) continue;
+      const owner = ownerOf(stemOf(entry.name, path), kind.sidecar);
+      if (owner !== null)
+        claim(owner, { source: path.join(dir, entry.name), ...kind, suffix: entry.name.slice(owner.length) });
     }
+    // Releases often keep subtitles in a Subs folder: loose, or one folder per video named
+    // after it. A loose one named after no video belongs to the folder's only video, if it
+    // has just one.
+    const [only] = videoStems.size === 1 ? videoStems : [];
+    for (const folder of entries) {
+      if (!folder.isDirectory() || !SUBTITLE_FOLDER.test(folder.name)) continue;
+      const subs = path.join(dir, folder.name);
+      for (const entry of await fs.readdir(subs, { withFileTypes: true })) {
+        const inner = entry.isDirectory() && videoStems.has(entry.name) ? entry.name : null;
+        const files = inner
+          ? (await fs.readdir(path.join(subs, inner), { withFileTypes: true }))
+              .filter((file) => !file.isDirectory())
+              .map((file) => ({ folder: path.join(subs, inner), name: file.name }))
+          : entry.isDirectory()
+            ? []
+            : [{ folder: subs, name: entry.name }];
+        for (const { folder: from, name } of files) {
+          const kind = kindOf(name);
+          if (!kind.subtitle) continue;
+          const stem = stemOf(name, path);
+          const named = ownerOf(stem, false);
+          // In a video's own folder, only a name that starts with that video's counts as its.
+          const owner = inner ?? named ?? only;
+          if (owner === undefined) continue;
+          const suffix = named === owner ? name.slice(owner.length) : null;
+          claim(owner, { source: path.join(from, name), ...kind, sidecar: false, suffix });
+        }
+      }
+    }
+    owned = found;
     companions.set(dir, owned);
     return owned;
   }
@@ -441,15 +498,43 @@ export async function createPlan(
       const oldStem = path.basename(file.path, path.extname(file.path));
       if (target !== file.path) {
         // Files named after the video travel with it: subtitles, its NFO, its artwork.
-        const named = (await companionsOf(parent)).get(oldStem) ?? [];
-        for (const { name: sibling, ext, subtitle, sidecar } of named) {
-          if (
-            !(subtitle && options.subtitles !== false) &&
-            !(sidecar && options.sidecars !== false)
-          )
-            continue;
-          const arriving = path.join(folder, `${newStem}${sibling.slice(oldStem.length)}`);
-          add(await moveOperation(path.join(parent, sibling), arriving, env));
+        const named = ((await companionsOf(parent)).get(oldStem) ?? []).filter(
+          ({ subtitle, sidecar }) =>
+            (subtitle && options.subtitles !== false) || (sidecar && options.sidecars !== false),
+        );
+        // Names already spoken for: by what is in the folder, and by what keeps its own suffix.
+        const present = await list(folder);
+        const used = new Set(named.flatMap(({ suffix }) => (suffix === null ? [] : [key(suffix)])));
+        // A subtitle named for itself takes its language as a suffix, numbered when that is
+        // taken. Files that share a name (an .idx and its .sub) share the suffix too.
+        const tags = new Map<string, string>();
+        const tagFor = (source: string) => {
+          const stem = key(stemOf(source, path));
+          let tag = tags.get(stem);
+          if (tag !== undefined) return tag;
+          const base = subtitleTag(path.basename(stemOf(source, path)));
+          const taken = (candidate: string) =>
+            SUBTITLE_EXTENSIONS.some(
+              (ext) =>
+                used.has(key(`${candidate}.${ext}`)) ||
+                present.has(key(`${newStem}${candidate}.${ext}`)),
+            );
+          for (let n = 1; tag === undefined || taken(tag); n++)
+            tag = [base, n > 1 ? n : ""].filter(Boolean).map((part) => `.${part}`).join("");
+          tags.set(stem, tag);
+          SUBTITLE_EXTENSIONS.forEach((ext) => used.add(key(`${tag}.${ext}`)));
+          return tag;
+        };
+        const naturally = (a: Companion, b: Companion) =>
+          a.source.localeCompare(b.source, undefined, { numeric: true });
+        const ordered = [
+          ...named.filter(({ suffix }) => suffix !== null),
+          ...named.filter(({ suffix }) => suffix === null).sort(naturally),
+        ];
+        for (const { source, ext, suffix } of ordered) {
+          const ending = suffix ?? `${tagFor(source)}${path.extname(source)}`;
+          const arriving = path.join(folder, `${newStem}${ending}`);
+          add(await moveOperation(source, arriving, env));
           if (ext === "nfo") nfos.add(key(arriving));
         }
         // Remember where this folder's videos are going, for the artwork that belongs to the folder.
