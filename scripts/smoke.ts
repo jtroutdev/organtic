@@ -14,6 +14,7 @@ import * as fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { APP_URL } from "../desktop/appProtocol.ts";
 
 const root = path.join(import.meta.dirname, "..");
 const LIMIT = 60_000;
@@ -30,6 +31,7 @@ const home = await fs.mkdtemp(path.join(os.tmpdir(), "organtic-smoke-"));
 // "productName".
 let userData = path.join(home, "organtic");
 let child: ReturnType<typeof spawn> | undefined;
+let exited: Promise<number | null> | undefined;
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until<T>(what: string, check: () => Promise<T | undefined>): Promise<T> {
@@ -111,7 +113,7 @@ try {
   );
   child.stdout?.on("data", (data) => output.push(String(data)));
   child.stderr?.on("data", (data) => output.push(String(data)));
-  const exited = new Promise<number | null>((resolve) => child!.on("exit", resolve));
+  exited = new Promise<number | null>((resolve) => child!.on("exit", resolve));
 
   // Chromium writes the port it chose into the profile.
   const port = await until("the debugging port", async () => {
@@ -130,13 +132,18 @@ try {
       url: string;
       webSocketDebuggerUrl: string;
     }[];
-    return list.find(
-      (item) => item.type === "page" && item.url === "app://organtic/index.html",
-    );
+    return list.find((item) => item.type === "page" && item.url === APP_URL);
   });
   const page = await connect(target.webSocketDebuggerUrl);
+  // The target takes the page's URL as soon as its load starts, while Chromium's initial empty
+  // document, whose readyState is always "complete", is still the one showing. Waiting on the
+  // readyState alone could therefore pass before the page had arrived; the checks below then ran
+  // while it was still being parsed, and closing the window stopped its load, which the app
+  // rightly logs as an error. So wait for the page's own document to finish.
   await until("the page to load", async () =>
-    (await page.evaluate<string>("document.readyState")) === "complete" ? true : undefined,
+    (await page.evaluate<boolean>(
+      `location.href === ${JSON.stringify(APP_URL)} && document.readyState === "complete"`,
+    )) || undefined,
   );
 
   check(
@@ -194,8 +201,10 @@ try {
     `Smoke test passed${packaged ? " on the packaged app" : ""}: bridge, page policy, load, settings saved, empty preview refused, clean quit.`,
   );
 } catch (error) {
-  child?.kill();
   console.error(error instanceof Error ? error.message : error);
+  // The profile cannot be removed while the app may still be writing to it.
+  if (child?.exitCode === null && child.signalCode === null && child.kill())
+    await Promise.race([exited, wait(5_000)]);
   process.exitCode = 1;
 } finally {
   await fs.rm(home, { recursive: true, force: true });
