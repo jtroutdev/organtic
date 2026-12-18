@@ -78,7 +78,16 @@ export const store = reactive({
   notice: "",
   /** Counts completed page changes, so focus can move once the new page has its content. */
   visits: 0,
+  /** Something the person asked for is still on its way; true while any of them is. */
   busy: false,
+  /**
+   * The batch being applied or undone, from the moment it is asked for until it returns. While
+   * one runs the window holds still: no page changes and nothing is added, so Stop is the one
+   * thing that can end it.
+   */
+  batch: null as BatchProgress["kind"] | null,
+  /** Stop was pressed and the batch is finishing the file in hand. */
+  stopping: false,
   /** How far the running batch or undo has got; null when none is running. */
   progress: null as BatchProgress | null,
 });
@@ -142,7 +151,6 @@ export async function confirmAndNext() {
   selectNext(group.key);
 }
 
-/** Runs one user action: shows it as busy and turns a failure into a message on screen. */
 /** An error's message, without the wrapping Electron adds on its way from the desktop process. */
 export const messageOf = (error: unknown) =>
   (error instanceof Error ? error.message : String(error)).replace(
@@ -150,7 +158,14 @@ export const messageOf = (error: unknown) =>
     "",
   );
 
+/**
+ * Actions still on their way. Counted, not flagged: one that ends while a batch is running, such
+ * as loading History, must not leave the window looking idle and the batch's progress unheard.
+ */
+let actions = 0;
+/** Runs one user action: shows it as busy and turns a failure into a message on screen. */
 export async function run<T>(action: () => Promise<T>): Promise<T | undefined> {
+  actions++;
   store.busy = true;
   store.error = "";
   try {
@@ -159,7 +174,30 @@ export async function run<T>(action: () => Promise<T>): Promise<T | undefined> {
     store.error = messageOf(error);
     return undefined;
   } finally {
-    store.busy = false;
+    store.busy = --actions > 0;
+  }
+}
+
+/**
+ * Runs an apply or an undo as one action, and only when no batch is running: a second request,
+ * from a shortcut or a second press, is passed over rather than refused with an error, which
+ * would also clear the running batch's progress. `after` puts its outcome on screen before the
+ * window is let go, so the page the batch ends on is the one focus is moved to.
+ */
+export async function runBatch<T>(
+  kind: BatchProgress["kind"],
+  action: () => Promise<T>,
+  after: (result: T | undefined) => Promise<void> | void,
+) {
+  if (store.batch) return;
+  store.batch = kind;
+  store.stopping = false;
+  try {
+    await after(await run(action));
+  } finally {
+    store.batch = null;
+    store.stopping = false;
+    store.progress = null;
   }
 }
 
@@ -232,6 +270,8 @@ export async function showBatch(id: string | undefined) {
 }
 
 export async function go(page: Page) {
+  // A running batch keeps its page on screen until it ends.
+  if (store.batch) return;
   store.page = page;
   store.error = "";
   // Leaving the result of a batch starts the next one from the queue.
@@ -268,13 +308,19 @@ export async function saveSettings(change: Partial<AppSettings>) {
 
 export async function apply() {
   const preview = store.preview;
-  if (!preview) return;
-  let result;
-  try {
-    result = await run(() => api.apply(preview.id));
-  } finally {
-    store.progress = null;
-  }
+  if (!preview || preview.blocked || store.page !== "preview") return;
+  await runBatch(
+    "apply",
+    () => api.apply(preview.id),
+    (result) => showOutcome(preview, result),
+  );
+}
+
+/** What a batch's outcome leaves on screen: Preview again from what is left, or Done. */
+async function showOutcome(
+  preview: PreviewState,
+  result: Awaited<ReturnType<MediaApi["apply"]>> | undefined,
+) {
   if (!result) {
     // The batch stopped or failed. Preview is built again from what is left, which can fail
     // while the queue is still catching up; the batch's own message is the one to keep.
@@ -296,11 +342,14 @@ export async function apply() {
 
 /** Asks the running batch or undo to stop once the file in hand is done. */
 export async function stop() {
+  if (!store.batch || store.stopping) return;
   // Not through run(): the batch it stops is still the action in progress.
+  store.stopping = true;
   try {
     await api.stop();
     announce("Stopping after the file in hand.");
   } catch (error) {
+    store.stopping = false;
     store.error = messageOf(error);
   }
 }
@@ -353,7 +402,7 @@ export async function restoreQueue() {
 export async function init() {
   api.onProgress((progress) => {
     // A last report can arrive after the call it belongs to has returned.
-    if (store.busy) store.progress = progress;
+    if (store.batch === progress.kind) store.progress = progress;
   });
   api.onQueue((update) => {
     if (update.lookups && !store.queue.lookups)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import type { PreviewItem } from "../../core/types.ts";
 import ActionButton from "../components/ActionButton.vue";
 import GroupHeading from "../components/GroupHeading.vue";
@@ -16,11 +16,92 @@ import StepFooter from "../components/StepFooter.vue";
 import SummaryStats from "../components/SummaryStats.vue";
 import SurfaceCard from "../components/SurfaceCard.vue";
 import TreeRow from "../components/TreeRow.vue";
+import { focusOn } from "../focus.ts";
 import { api, apply, confirmed, go, plural, run, saveSettings, stop, store } from "../store.ts";
 
 const preview = computed(() => store.preview);
-// The batch being applied, once it has started.
-const applying = computed(() => (store.progress?.kind === "apply" ? store.progress : null));
+// A batch is being applied: from the press of Apply until it returns, the page follows it and
+// offers nothing but Stop.
+const applying = computed(() => store.batch === "apply");
+// How far it has got, once the checks before the first change are done.
+const progress = computed(() => (store.progress?.kind === "apply" ? store.progress : null));
+// Apply stays where it was pressed and says how far the batch has got.
+const applyLabel = computed(() => {
+  if (!applying.value) return `Apply ${preview.value?.counts.operations} changes`;
+  if (store.stopping) return "Stopping";
+  return progress.value ? `Applying ${progress.value.done} of ${progress.value.total}` : "Checking files";
+});
+/** Where a change stands while the batch runs: made, being made, or still to come. */
+type Stage = "done" | "now" | "waiting";
+function stageOf(item: PreviewItem): Stage | null {
+  if (!applying.value || item.step === null) return null;
+  const done = progress.value?.done ?? -1;
+  return item.step < done ? "done" : item.step === done ? "now" : "waiting";
+}
+const STAGE_WORDS: Record<Stage, string> = { done: "Done", now: "Working", waiting: "" };
+/** How many of a group's changes the batch has made. */
+const madeIn = (items: PreviewItem[]) => items.filter((item) => stageOf(item) === "done").length;
+// The page follows the batch: the group whose change is in hand is selected, and that change is
+// scrolled into view. The person reads along; nothing on the page can be chosen until it ends.
+watch(
+  () => (applying.value ? progress.value?.done : undefined),
+  async (done) => {
+    if (done === undefined) return;
+    const groups = preview.value?.groups ?? [];
+    const now =
+      groups.find((item) => item.items.some((change) => change.step === done)) ??
+      groups.findLast((item) => item.items.some((change) => change.step !== null && change.step < done));
+    if (now) store.previewSelected = now.key;
+    await nextTick();
+    for (const selector of ['.tree [data-stage="now"]', '[aria-current="true"]'])
+      document.querySelector(selector)?.scrollIntoView({ block: "nearest" });
+  },
+);
+// The outcome's buttons wait a moment before they respond: "Back to the queue" appears where
+// Apply was, and a click meant for Apply must not leave the page.
+const SETTLE_MS = 1000;
+const settled = ref(true);
+let settling: ReturnType<typeof setTimeout> | undefined;
+watch(
+  () => !!store.applied,
+  (shown) => {
+    clearTimeout(settling);
+    settled.value = !shown;
+    if (shown) settling = setTimeout(() => (settled.value = true), SETTLE_MS);
+  },
+  { immediate: true },
+);
+// Stop asks once more before it ends the batch, so a stray click or key press cannot end it.
+const confirmingStop = ref(false);
+async function askStop() {
+  confirmingStop.value = true;
+  await focusOn("#apply-keep");
+}
+async function keepApplying() {
+  confirmingStop.value = false;
+  await focusOn("#apply-stop");
+}
+async function stopNow() {
+  confirmingStop.value = false;
+  await stop();
+  await focusOn("main h1");
+}
+watch(applying, (now) => {
+  if (!now) confirmingStop.value = false;
+});
+// Apply, once pressed, stops responding, and focus goes to the heading rather than to Stop, so a
+// second press of Enter or Space does nothing. When the batch ends the heading is replaced by the
+// outcome's or the fresh preview's, and focus goes to that.
+watch(
+  () => applying.value && !store.applied,
+  (now) => {
+    const active = document.activeElement;
+    const page = document.querySelector("main");
+    if (now && active?.id === "apply-go") void focusOn("main h1");
+    if (!now && (!page?.contains(active) || active?.tagName === "H1")) void focusOn("main h1");
+  },
+  { flush: "pre" },
+);
 // Until the first preview is back the page keeps its shape, with outlines where the names will be.
 const loading = computed(() => !store.applied && !preview.value && store.previewLoading);
 /** One outlined row for each group the preview is expected to list, up to a screenful. */
@@ -171,9 +252,11 @@ async function toggle(key: string, box: HTMLInputElement) {
       </SurfaceCard>
       <StepFooter>
         <template #back>
-          <ActionButton @click="go('history')">Open History to undo</ActionButton>
+          <ActionButton :disabled="!settled" @click="go('history')">Open History to undo</ActionButton>
         </template>
-        <ActionButton variant="primary" @click="go('review')">Back to the queue</ActionButton>
+        <ActionButton variant="primary" :disabled="!settled" @click="go('review')"
+          >Back to the queue</ActionButton
+        >
       </StepFooter>
     </template>
 
@@ -195,7 +278,18 @@ async function toggle(key: string, box: HTMLInputElement) {
     <template v-else>
       <div class="above">
         <PageHeading title="Preview changes">
-          <template v-if="!preview">Working out the new names.</template>
+          <template v-if="applying && store.stopping">
+            Stopping after the file in hand. History can undo what was done.
+          </template>
+          <template v-else-if="applying && !progress">
+            Checking every file is still where Preview found it. Nothing has moved yet,
+            and nothing on this page can be changed until the batch is done.
+          </template>
+          <template v-else-if="applying">
+            Applying these changes, followed below as they are made. Nothing on this page
+            can be changed until they are done.
+          </template>
+          <template v-else-if="!preview">Working out the new names.</template>
           <template v-else>
             Nothing has moved yet.
             {{
@@ -210,15 +304,21 @@ async function toggle(key: string, box: HTMLInputElement) {
           <div v-else class="row ghoststats">
             <SkeletonBlock v-for="n in 3" :key="n" width="short" />
           </div>
-          <OptionsMenu id="preview-options" label="Options" :options="menu" @toggle="toggle" />
+          <OptionsMenu
+            id="preview-options"
+            label="Options"
+            :options="menu"
+            :disabled="applying"
+            @toggle="toggle"
+          />
           <!-- An applying batch fills the card's bottom rule, so nothing moves to make room. -->
           <ProgressBar
-            v-if="applying"
+            v-if="progress"
             under
             inset
             label="Changes applied"
-            :value="applying.done"
-            :max="applying.total"
+            :value="progress.done"
+            :max="progress.total"
           />
         </SurfaceCard>
         <NoticeBanner v-if="clashes" tone="bad"
@@ -240,8 +340,15 @@ async function toggle(key: string, box: HTMLInputElement) {
             v-for="item in preview?.groups"
             :key="item.key"
             :current="item.key === group?.key"
+            :disabled="applying"
             :tone="hasProblem(item.key) ? 'bad' : 'ok'"
-            :note="hasProblem(item.key) ? 'Needs attention' : plural(item.items.length, 'change')"
+            :note="
+              applying
+                ? `${madeIn(item.items)} of ${plural(item.items.length, 'change')} made`
+                : hasProblem(item.key)
+                  ? 'Needs attention'
+                  : plural(item.items.length, 'change')
+            "
             :count="item.items.length"
             unit="changes"
             @click="store.previewSelected = item.key"
@@ -263,19 +370,21 @@ async function toggle(key: string, box: HTMLInputElement) {
           <div v-if="store.settings.organize && queued" class="dest">
             <span class="label">Organise inside</span>
             <span class="mono">{{ queued.destination }}</span>
-            <ActionButton
-              v-if="queued.destinationChanged"
-              :disabled="store.busy"
-              @click="resetDestination(queued!.key)"
-            >
-              Use the added folder
-            </ActionButton>
-            <ActionButton
-              :disabled="store.busy"
-              @click="chooseDestination(queued!.key)"
-            >
-              Change
-            </ActionButton>
+            <template v-if="!applying">
+              <ActionButton
+                v-if="queued.destinationChanged"
+                :disabled="store.busy"
+                @click="resetDestination(queued!.key)"
+              >
+                Use the added folder
+              </ActionButton>
+              <ActionButton
+                :disabled="store.busy"
+                @click="chooseDestination(queued!.key)"
+              >
+                Change
+              </ActionButton>
+            </template>
           </div>
         </div>
         <IssueText v-for="problem in group?.problems" :key="problem" as="p" bad>
@@ -306,14 +415,21 @@ async function toggle(key: string, box: HTMLInputElement) {
               :depth="row.depth"
               :folder="!row.item"
               :clash="!!row.item?.problem"
+              :class="row.item ? stageOf(row.item) : null"
+              :data-stage="row.item ? stageOf(row.item) : null"
             >
+              <span
+                v-if="row.item && stageOf(row.item) && stageOf(row.item) !== 'waiting'"
+                class="stage"
+                >{{ STAGE_WORDS[stageOf(row.item)!] }}</span
+              >
               <span>{{ row.name }}</span>
               <span v-if="row.isNew" class="tag">new folder</span>
               <span v-if="row.was" class="tag">renamed</span>
               <span v-if="row.was" class="src">from {{ row.was }}/</span>
               <template v-if="row.item">
                 <ActionButton
-                  v-if="row.item.problem || row.item.note"
+                  v-if="!applying && (row.item.problem || row.item.note)"
                   :disabled="store.busy"
                   :aria-label="`Leave this one out: ${row.item.from ?? row.name}`"
                   @click="leaveOut(row.item!.fileId)"
@@ -369,24 +485,34 @@ async function toggle(key: string, box: HTMLInputElement) {
           is kept. Undo puts removed folders back.
         </p>
       </SurfaceCard>
+      <!-- While the batch runs, Apply turns and counts where it was pressed, and Stop takes the way
+           back's place on the far side, away from it. Stop asks once more before it ends the batch. -->
       <StepFooter>
         <template #back>
-          <ActionButton :disabled="!!applying" @click="go('review')">Back to Matching</ActionButton>
-          <template v-if="applying">
-            <span class="muted"
-              >Applying changes: {{ applying.done }} of
-              {{ plural(applying.total, "operation") }} done</span
-            >
-            <ActionButton @click="stop">Stop</ActionButton>
-          </template>
+          <ActionButton v-if="!applying" @click="go('review')">Back to Matching</ActionButton>
+          <span v-else-if="store.stopping" class="muted">Stopping after the file in hand</span>
+          <div
+            v-else-if="confirmingStop"
+            class="row"
+            role="group"
+            aria-labelledby="apply-ask"
+            @keydown.esc="keepApplying"
+          >
+            <span id="apply-ask">Stop after the file in hand?</span>
+            <ActionButton id="apply-keep" @click="keepApplying">Keep applying</ActionButton>
+            <ActionButton id="apply-stop-now" @click="stopNow">Stop</ActionButton>
+          </div>
+          <ActionButton v-else id="apply-stop" @click="askStop">Stop</ActionButton>
         </template>
         <ActionButton
+          id="apply-go"
           variant="primary"
+          :loading="applying"
           :unavailable="preview?.blocked || !api.desktop"
           :disabled="store.busy || !preview"
           @click="apply"
         >
-          Apply {{ preview?.counts.operations }} changes
+          {{ applyLabel }}
         </ActionButton>
       </StepFooter>
     </template>
@@ -398,6 +524,10 @@ async function toggle(key: string, box: HTMLInputElement) {
 .dest{display:flex;flex-wrap:wrap;gap:var(--space-dense) var(--space-nested);align-items:center}
 .dest .mono{min-width:0}
 .tree{font:var(--font-code-md);font-weight:400;display:grid;grid-template-columns:minmax(0,1fr);grid-auto-rows:max-content;align-content:start;overflow-wrap:anywhere}
+/* While the batch runs: what is still to come recedes, and what is made or in hand says so. */
+.waiting{color:var(--color-on-surface-muted)}
+.stage{font:var(--font-label-sm);letter-spacing:var(--tracking-label);text-transform:uppercase;color:var(--color-accent)}
+.done .stage{color:var(--color-success)}
 .tag{font:var(--font-label-sm);letter-spacing:var(--tracking-label);text-transform:uppercase;color:var(--color-success)}
 .src{flex-basis:100%;color:var(--color-on-surface-muted)}
 .leftover{padding-top:var(--space-dense)}

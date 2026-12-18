@@ -9,6 +9,8 @@ withDefaults(
     disabled?: boolean;
     /** Off for a reason of its own: dimmed, and stays dimmed while an action runs. */
     unavailable?: boolean;
+    /** The action it started is running: a turning mark before the label, and no response. */
+    loading?: boolean;
   }>(),
   { variant: "default", type: "button" },
 );
@@ -17,10 +19,25 @@ withDefaults(
 <template>
   <button
     class="btn"
-    :class="[variant === 'default' ? '' : variant, { off: unavailable }]"
+    :class="[variant === 'default' ? '' : variant, { off: unavailable, loading }]"
     :type="type"
-    :disabled="disabled || unavailable"
+    :disabled="disabled || unavailable || loading"
+    :aria-busy="loading || undefined"
   >
+    <svg
+      v-if="loading"
+      class="spin"
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      width="12"
+      height="12"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+    >
+      <path d="M8 2a6 6 0 1 1-6 6" /></svg
+    >
     <svg
       v-if="icon === 'plus'"
       aria-hidden="true"
@@ -51,4 +68,12 @@ withDefaults(
 .btn.quiet:active:enabled{color:var(--color-on-surface)}
 /* The stylesheet's rule for a running action puts this back while one runs, unless the button is `.off`. */
 .btn:disabled{opacity:var(--opacity-disabled);cursor:not-allowed}
+/* A loading button keeps its resting look, like any control while its action runs, and its
+   figures keep their width as they count. */
+.btn.loading{opacity:1;cursor:progress;font-variant-numeric:tabular-nums}
+.spin{animation:spin var(--duration-pulse) linear infinite}
+@keyframes spin{to{transform:rotate(1turn)}}
+@media (prefers-reduced-motion:reduce){
+  .spin{animation:none}
+}
 </style>

@@ -1,6 +1,7 @@
 import test from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -64,7 +65,11 @@ async function setup(t: TestContext, names: string[], settings: Partial<AppSetti
   const session = new Session({
     providers,
     settings: mergeSettings(settings),
-    planner: { createPlan, applyPlan: (plan) => applyPlan(plan, path.join(dir, ".journals")) },
+    planner: {
+      createPlan,
+      applyPlan: (plan, signal, onProgress) =>
+        applyPlan(plan, path.join(dir, ".journals"), undefined, signal, onProgress),
+    },
     onUpdate: (update) => {
       states.push(update);
       applyQueueUpdate(window, update);
@@ -171,6 +176,31 @@ test("confirming, previewing and applying renames files and keeps the rest of th
     session.state().groups.map((g) => [g.parsedTitle, g.status, g.files.length]),
     [["Arrival", "review", 1], ["Severance", "review", 1], ["Solaris", "unmatched", 1]],
   );
+});
+
+test("each change in a preview names its place in the batch, so its progress says which are made", async (t) => {
+  const { session } = await setup(t, [
+    "Severance.S01E01.mkv",
+    "Severance.S01E01.en.srt",
+    "Arrival.2016.mkv",
+  ]);
+  session.confirmSuggested();
+  const preview = await session.preview();
+  const changes = preview.groups.flatMap((group) =>
+    group.items.map((item) => ({ step: item.step, at: path.join(group.destination, item.to) })),
+  );
+  assert.equal(changes.length, 3);
+  for (const { step } of changes)
+    assert.ok(step !== null && step >= 0 && step < preview.counts.operations);
+  assert.equal(new Set(changes.map((change) => change.step)).size, changes.length);
+
+  // At every report, a change is on the disk exactly when the batch has passed its place.
+  const reports: number[] = [];
+  await session.apply(preview.id, undefined, (done) => {
+    reports.push(done);
+    for (const { step, at } of changes) assert.equal(existsSync(at), step! < done, at);
+  });
+  assert.deepEqual(reports, Array.from({ length: preview.counts.operations + 1 }, (_, done) => done));
 });
 
 test("a batch stopped by its checks keeps the queue, and a fresh preview applies", async (t) => {

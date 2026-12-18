@@ -19,6 +19,7 @@ import {
   resume,
   resumeLabel,
   run,
+  runBatch,
   showBatch,
   stop,
   store,
@@ -100,17 +101,19 @@ const reasonOf = (op: BatchChange) =>
   op.message && op.message !== batch.value?.stopped ? within(op.message) : undefined;
 const when = (value: string) =>
   value ? new Date(value).toLocaleString() : "Unreadable record";
-// The undo running now, once it has started.
-const undoing = computed(() => (store.progress?.kind === "undo" ? store.progress : null));
+// The undo button stays where it was pressed and says how far the undo has got.
+const undoLabel = computed(() => {
+  const undoing = store.progress?.kind === "undo" ? store.progress : null;
+  if (store.batch !== "undo")
+    return batch.value?.status === "interrupted" ? "Put the moved files back" : "Undo this batch";
+  if (store.stopping) return "Stopping";
+  return undoing ? `Putting back ${undoing.done} of ${undoing.total}` : "Putting back";
+});
 async function undo(id: string) {
-  let result;
-  try {
-    result = await run(() => api.undo(id));
-  } finally {
-    store.progress = null;
-  }
-  await loadHistory();
-  if (result && !result.canceled) announce("Batch undone.");
+  await runBatch("undo", () => api.undo(id), async (result) => {
+    await loadHistory();
+    if (result && !result.canceled) announce("Batch undone.");
+  });
 }
 async function remove(id: string) {
   const result = await run(() => api.removeBatch(id));
@@ -130,7 +133,7 @@ async function remove(id: string) {
         <template #actions>
           <div class="row">
             <ActionButton :disabled="store.busy" @click="loadHistory">Refresh</ActionButton>
-            <ActionButton @click="resume">Back to {{ resumeLabel() }}</ActionButton>
+            <ActionButton :disabled="!!store.batch" @click="resume">Back to {{ resumeLabel() }}</ActionButton>
           </div>
         </template>
       </PageHeading>
@@ -222,19 +225,17 @@ async function remove(id: string) {
             >The original names were restored.</span
           >
           <template v-else-if="batch.status !== 'damaged'">
-            <ActionButton variant="primary" :disabled="store.busy" @click="undo(batch.id)">
-              {{
-                batch.status === "interrupted"
-                  ? "Put the moved files back"
-                  : "Undo this batch"
-              }}
+            <ActionButton
+              variant="primary"
+              :loading="store.batch === 'undo'"
+              :disabled="store.busy"
+              @click="undo(batch.id)"
+            >
+              {{ undoLabel }}
             </ActionButton>
-            <template v-if="undoing">
-              <span class="muted"
-                >Putting back: {{ undoing.done }} of
-                {{ plural(undoing.total, "operation") }} done</span
-              >
-              <ActionButton @click="stop">Stop</ActionButton>
+            <template v-if="store.batch === 'undo'">
+              <ActionButton :disabled="store.stopping" @click="stop">Stop</ActionButton>
+              <span v-if="store.stopping" class="muted">Stopping after the file in hand.</span>
             </template>
             <span v-else class="muted"
               >Stops without changing anything further if a file was edited or its
@@ -245,7 +246,7 @@ async function remove(id: string) {
         <ActionButton
           v-if="batch.status === 'complete' || batch.status === 'undone'"
           variant="quiet"
-          :disabled="store.busy || !!undoing"
+          :disabled="store.busy || !!store.batch"
           @click="remove(batch.id)"
           >Remove from History</ActionButton
         >

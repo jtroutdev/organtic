@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T extends string">
-defineProps<{
+const props = defineProps<{
   /** A step that is `open` can be gone to; `count` is shown after its label. */
   steps: readonly {
     id: T | null;
@@ -13,8 +13,13 @@ defineProps<{
   at: number;
   /** Another page is on screen, so the step the wizard is on can be gone back to. */
   away?: boolean;
+  /** Something running holds the window where it is, so no step can be gone to. */
+  held?: boolean;
 }>();
 defineEmits<{ go: [id: T] }>();
+/** Whether a step can be gone to now: the one on screen only from another page. */
+const opens = (step: { id: T | null; open: boolean }, index: number): step is { id: T; open: boolean } =>
+  !props.held && !!step.id && (index + 1 === props.at ? !!props.away : step.open);
 </script>
 
 <!-- A finished or reachable step is a button; the rest are plain text, as is the step on screen. -->
@@ -25,12 +30,12 @@ defineEmits<{ go: [id: T] }>();
         <li v-if="index" class="join" aria-hidden="true"></li>
         <li>
           <component
-            :is="step.id && (index + 1 === at ? away : step.open) ? 'button' : 'span'"
+            :is="opens(step, index) ? 'button' : 'span'"
             class="step"
             :class="{ done: index + 1 < at, at: index + 1 === at }"
-            :type="step.id && (index + 1 === at ? away : step.open) ? 'button' : undefined"
+            :type="opens(step, index) ? 'button' : undefined"
             :aria-current="index + 1 === at && !away ? 'step' : undefined"
-            @click="step.id && (index + 1 === at ? away : step.open) && $emit('go', step.id)"
+            @click="opens(step, index) && $emit('go', step.id)"
           >
             <span class="badge">
               <svg

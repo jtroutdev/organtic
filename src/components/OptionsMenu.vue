@@ -9,6 +9,8 @@ const props = defineProps<{
   id: string;
   label: string;
   options: readonly { key: string; label: string; note: string; checked: boolean }[];
+  /** Stops responding and closes, e.g. while the batch these options shape is applied. */
+  disabled?: boolean;
 }>();
 defineEmits<{ toggle: [key: string, box: HTMLInputElement] }>();
 const on = computed(() => props.options.filter((option) => option.checked).length);
@@ -32,6 +34,10 @@ function listen(on: boolean) {
   change.call(document, "keydown", escape as EventListener);
 }
 watch(open, listen);
+watch(
+  () => props.disabled,
+  (disabled) => disabled && open.value && close(false),
+);
 onUnmounted(() => listen(false));
 </script>
 
@@ -42,6 +48,7 @@ onUnmounted(() => listen(false));
       aria-haspopup="true"
       :aria-controls="id"
       :aria-expanded="open"
+      :disabled="disabled"
       @click="open = !open"
     >
       {{ label }}<span class="n">{{ on }}<span class="sr-only"> turned on</span></span>

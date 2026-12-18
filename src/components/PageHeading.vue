@@ -6,7 +6,7 @@ defineProps<{ title: string }>();
 <template>
   <div class="head">
     <div>
-      <h1>{{ title }}</h1>
+      <h1 tabindex="-1">{{ title }}</h1>
       <p><slot /></p>
     </div>
     <slot name="actions" />

@@ -291,6 +291,8 @@ const planner: Planner = {
     // About three seconds in all, however many operations.
     const pause = Math.max(50, 3000 / Math.ceil(total / step));
     let done = 0;
+    // The checks before the first change, which can take a while on a network share.
+    await new Promise((resolve) => setTimeout(resolve, 800));
     onProgress?.(0, total);
     for (; done < total; done = Math.min(total, done + step)) {
       if (signal?.aborted) break;

@@ -412,6 +412,11 @@ export interface PreviewItem {
   problem: string | null;
   /** Why the name differs from the plain one, for a copy named as another version. */
   note: string | null;
+  /**
+   * Where the change falls in the batch: the index of the operation that makes it. A batch
+   * reporting more than `step` operations done has made it. Null when nothing would make it.
+   */
+  step: number | null;
 }
 
 export interface PreviewGroup {
