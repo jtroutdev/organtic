@@ -97,7 +97,8 @@ const dropping = ref(false);
 async function drop(event: DragEvent) {
   dropping.value = false;
   const files = [...(event.dataTransfer?.files ?? [])];
-  if (!files.length) return;
+  // Files dropped while a batch runs are not taken: adding them would leave the batch's page.
+  if (!files.length || store.batch) return;
   await go("review");
   await run(() => api.addDropped(files));
 }
@@ -110,6 +111,7 @@ function step(by: number) {
   items[Math.min(Math.max(at + by, 0), items.length - 1)]?.click();
 }
 async function add(folder: boolean) {
+  if (store.batch) return;
   await go("review");
   await run(folder ? api.addFolder : api.addFiles);
 }
@@ -171,7 +173,7 @@ watch(
   <div
     class="wrap"
     :class="{ dropping, working: store.busy }"
-    @dragover.prevent="dropping = true"
+    @dragover.prevent="dropping = !store.batch"
     @dragleave="dropping = false"
     @drop.prevent="drop"
   >
@@ -179,12 +181,19 @@ watch(
       <div class="brand">
         Organtic<small v-if="!api.desktop">Example mode</small>
       </div>
-      <WizardSteps :steps="steps" :at="at" :away="store.page !== store.wizard" @go="go" />
+      <WizardSteps
+        :steps="steps"
+        :at="at"
+        :away="store.page !== store.wizard"
+        :held="!!store.batch"
+        @go="go"
+      />
       <nav class="tabs" aria-label="Main">
         <NavTab
           v-for="(id, index) in tabs"
           :key="id"
           :current="store.page === id"
+          :disabled="!!store.batch"
           :aria-keyshortcuts="`Control+${index + 3}`"
           @click="go(id)"
         >

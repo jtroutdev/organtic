@@ -1067,6 +1067,12 @@ export class Session {
     // A renamed folder is listed inside its parent, under its new name.
     const shownRoot = (root: string) =>
       renames.some((op) => op.source === root) ? parentOf(root) : root;
+    // Where each change falls in the batch, so the window can mark it done as the batch runs.
+    const stepOf = new Map<string, number>();
+    plan.operations.forEach((op, index) => {
+      if (op.type !== "mkdir" && op.type !== "rmdir" && !stepOf.has(op.target))
+        stepOf.set(op.target, index);
+    });
     const attached = new Set<object>();
     // Each file's plan and problems, found by path rather than by going through the plan.
     const bySource = new Map<string, Plan["previews"][number]>();
@@ -1124,6 +1130,7 @@ export class Session {
           from: from && relativeTo(from, this.files.get(file.id)!.root),
           problem: problemFor(issuesByTarget.get(target)),
           note: note ?? null,
+          step: stepOf.get(target) ?? null,
         };
         entry.items.push(item);
       }

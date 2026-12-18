@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { MediaApi } from "../core/api.ts";
-import type { BatchChange, QueueGroup, QueueUpdate } from "../core/types.ts";
+import type { BatchChange, BatchProgress, QueueGroup, QueueUpdate } from "../core/types.ts";
 import {
+  apply,
   confirmAndNext,
   go,
   init,
@@ -12,6 +13,7 @@ import {
   run,
   selectNext,
   showBatch,
+  stop,
   store,
   useApi,
 } from "../src/store.ts";
@@ -253,4 +255,77 @@ test("a restore says in words what could not come back as it was, and is offered
   assert.equal(store.saved, null);
   assert.equal(store.page, "review");
   assert.match(store.startNotice, /^1 file from the saved queue was not found again and is left out: a\.mkv\.$/);
+});
+
+test("a running batch holds the window: a second Apply, a page change and another action leave it running and heard", async () => {
+  let report: (progress: BatchProgress) => void = () => {};
+  let finish: (result: { completed: number; warnings: string[] }) => void = () => {};
+  const calls = fakeApi({
+    onProgress: ((listener: (progress: BatchProgress) => void) => (report = listener)) as never,
+    apply: (() => new Promise((resolve) => (finish = resolve))) as never,
+    stop: async () => {},
+    history: async () => [],
+    preview: async () => ({ id: "p", groups: [], counts: {}, errors: [] }) as never,
+  });
+  await init();
+  store.page = "preview";
+  store.preview = {
+    id: "p1",
+    blocked: false,
+    groups: [{ destination: "/media" }],
+  } as never;
+  const count = (name: string) => calls.filter((call) => call === name).length;
+
+  const running = apply();
+  await settle();
+  assert.equal(store.batch, "apply");
+  report({ kind: "apply", done: 1, total: 4 });
+  assert.deepEqual(store.progress, { kind: "apply", done: 1, total: 4 });
+
+  // Ctrl+Enter, or a second press, is passed over: no second request, no error, progress kept.
+  await apply();
+  assert.equal(count("apply"), 1);
+  assert.equal(store.error, "");
+  assert.equal(store.progress?.done, 1);
+  // The page stays where the batch is.
+  await go("history");
+  assert.equal(store.page, "preview");
+  assert.equal(count("history"), 0);
+  // Another action ending does not make the window look idle or stop the progress being heard.
+  await run(async () => "done");
+  assert.equal(store.busy, true);
+  report({ kind: "undo", done: 3, total: 9 });
+  report({ kind: "apply", done: 2, total: 4 });
+  assert.deepEqual(store.progress, { kind: "apply", done: 2, total: 4 });
+
+  // Stop is asked once, and says it is stopping until the batch returns.
+  await stop();
+  await stop();
+  assert.equal(count("stop"), 1);
+  assert.equal(store.stopping, true);
+
+  finish({ completed: 4, warnings: [] });
+  await running;
+  assert.equal(store.batch, null);
+  assert.equal(store.stopping, false);
+  assert.equal(store.busy, false);
+  assert.equal(store.applied?.completed, 4);
+  // A last report that arrives after the batch has returned is not shown.
+  report({ kind: "apply", done: 4, total: 4 });
+  assert.equal(store.progress, null);
+  // With the batch over, the window moves again.
+  await go("history");
+  assert.equal(store.page, "history");
+});
+
+test("a preview with problems, or one not on screen, is not applied", async () => {
+  const calls = fakeApi({ apply: async () => ({ completed: 1 }) as never });
+  store.page = "preview";
+  store.preview = { id: "p1", blocked: true, groups: [] } as never;
+  await apply();
+  store.preview = { id: "p1", blocked: false, groups: [] } as never;
+  store.page = "history";
+  await apply();
+  assert.deepEqual(calls, []);
+  assert.equal(store.batch, null);
 });
