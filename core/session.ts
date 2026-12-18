@@ -1,5 +1,5 @@
 import { groupFiles, rankCandidates } from "./group.ts";
-import { renderTemplate } from "./naming.ts";
+import { nameOf } from "./naming.ts";
 // Paths are handled as text so this module needs nothing from Node.
 import { episodeNumberErrors } from "./parse.ts";
 import { isInside, parentOf, relativeTo, separatorOf } from "./paths.ts";
@@ -244,10 +244,7 @@ export class Session {
     if (media) {
       try {
         const { templates, organize } = this.settings;
-        const segments = renderTemplate(
-          media.kind === "tv" ? templates.episode : templates.movie,
-          media,
-        );
+        const segments = nameOf(templates, media, parsed);
         const source = relativeTo(file.path, file.root);
         const folder = organize ? segments.slice(0, -1) : [parentOf(source)];
         target =

@@ -1167,3 +1167,27 @@ test("an image is saved only when its own first bytes say what it is", async (t)
   assert.deepEqual(empty.warnings, ["poster.jpg: The source did not return an image."]);
   assert.equal(empty.saved, null);
 });
+
+test("a file named by date is planned under the name Plex places by date", async (t) => {
+  const lib = await library(t, ["Downloads/The.Daily.Show.2024.02.12.Zanny.Minton.Beddoes.mkv"]);
+  const file = lib.byName("Downloads/The.Daily.Show.2024.02.12.Zanny.Minton.Beddoes.mkv");
+  assert.equal(file.parsed.airDate, "2024-02-12");
+  const plan = await createPlan([
+    {
+      file,
+      media: episode(1, "Zanny Minton Beddoes", {
+        title: "The Daily Show",
+        year: 2023,
+        provider: "tvmaze",
+        id: 66198,
+        season: 2,
+        aired: "2024-02-12",
+      }),
+    },
+  ]);
+  assert.deepEqual(plan.errors, []);
+  assert.equal(
+    path.relative(lib.dir, plan.previews[0]!.target).replaceAll(path.sep, "/"),
+    "The Daily Show/The Daily Show - 2024-02-12 - Zanny Minton Beddoes.mkv",
+  );
+});

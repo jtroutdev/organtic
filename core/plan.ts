@@ -7,7 +7,7 @@
 import { VIDEO_EXTENSIONS, SUBTITLE_EXTENSIONS, makeNfo } from "./media.ts";
 import { normalizeTitle, parseStem } from "./parse.ts";
 import { nameVersions } from "./versions.ts";
-import { PLEX_TEMPLATES, renderTemplate, safeName } from "./naming.ts";
+import { nameOf, PLEX_TEMPLATES, safeName } from "./naming.ts";
 import { isBelow } from "./paths.ts";
 import type {
   Fingerprint,
@@ -334,10 +334,7 @@ export async function createPlan(
     const { media } = selection;
     try {
       rendered.set(selection, {
-        segments: renderTemplate(
-          media.kind === "tv" ? templates.episode : templates.movie,
-          media,
-        ),
+        segments: nameOf(templates, media, selection.file.parsed),
       });
     } catch (error) {
       rendered.set(selection, { error });

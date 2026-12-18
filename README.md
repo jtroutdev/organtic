@@ -273,7 +273,11 @@ When a show has other orderings (TMDB's episode groups such as DVD, absolute or 
 
 ### Episodes named by air date
 
-Files such as `Show.2024.03.15.mkv` are matched to the episode that aired that day and named with its season and episode number like any other.
+Files such as `Show.2024.03.15.mkv` are matched to the episode that aired that day.
+
+- **With the Plex preset** they are named by that date, in Plex's own form for shows named by date: `The Daily Show/The Daily Show - 2024-02-12 - Zanny Minton Beddoes.mkv`, with no season folder. Plex places such an episode by its date, where a source's season and episode numbers may not be the ones Plex's catalogue uses.
+- **A show matched on TVmaze** is named without a year there. TVmaze may list a long-running show once per era: The Daily Show's current one is "The Daily Show (2023)", and with that year Plex matched another show. A show matched on TMDB keeps its year, `The Daily Show (1996)`. Both forms were checked in Plex.
+- With the Jellyfin preset or your own templates they are named with their season and episode number like any other file.
 
 - If nothing is listed for that day, or more than one episode aired, the file says so and the season and episode can be set by hand.
 - Dates are matched exactly, so a name dated a day off from the provider's listing will not match.
