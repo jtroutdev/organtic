@@ -173,6 +173,17 @@ test("resolves a batch with one request per season, including absolute and multi
     "Season 1 episode 9 was not found for this show.",
     "This episode was not found. Check its season and episode numbers.",
   ]);
+  // A file of two episodes keeps each one's own title and ID for its NFO; one episode has none.
+  const double = results[1]!;
+  assert.ok("media" in double);
+  assert.deepEqual(
+    double.media.parts?.map(({ episode, title, id }) => ({ episode, title, id })),
+    [
+      { episode: 1, title: "S1 Part 1", id: 11 },
+      { episode: 2, title: "S1 Part 2", id: 12 },
+    ],
+  );
+  assert.ok("media" in results[0]! && results[0].media.parts === undefined);
   assert.deepEqual(
     results.flatMap((result) => ("media" in result ? [result.media.seasonPosterUrl] : [])).slice(0, 3),
     [1, 1, 2].map((season) => `https://image.tmdb.org/t/p/original/season${season}.jpg`),
@@ -347,7 +358,13 @@ test("alternate orderings map file numbers to aired episodes or keep them", asyn
     "S0E5 Extra",
     "Season 1 episode 9 was not found in this order.",
   ]);
-  assert.deepEqual(titles(await tmdb.resolveMany(show, requests, "en-US", { id, keepNumbers: true })).slice(0, 7), [
+  const kept = await tmdb.resolveMany(show, requests, "en-US", { id, keepNumbers: true });
+  // Kept numbers name the parts as the file does, in the file's order.
+  assert.deepEqual(
+    "media" in kept[2]! ? kept[2].media.parts?.map(({ episode, title }) => `${episode} ${title}`) : null,
+    ["2 Third", "3 Second"],
+  );
+  assert.deepEqual(titles(kept).slice(0, 7), [
     "S1E1 First",
     "S1E2 Third",
     "S1E2-3 Third & Second",
@@ -535,6 +552,10 @@ test("Kitsu supplies anime entries, their episodes and what else they are called
     "Episode 40 was not found for this entry.",
     "Kitsu cannot look an episode up by date. Set the season and episode for this file.",
   ]);
+  assert.deepEqual(
+    "media" in resolved[2]! ? resolved[2].media.parts?.map(({ episode, title }) => `${episode} ${title}`) : null,
+    ["20 Episode 20", "21 Episode 21"],
+  );
   // Twenty to a page, fetched only where an episode is needed.
   assert.equal(calls.filter((call) => call.includes("/episodes")).length, 2);
   // Where Kitsu maps an entry to a TVDB season, that season is used whatever the file says.

@@ -3,6 +3,7 @@ import type {
   Catalogue,
   Episode,
   EpisodeOrdering,
+  EpisodePart,
   EpisodeRequest,
   OrderingChoice,
   Media,
@@ -35,6 +36,18 @@ const stripHtml = (value: unknown) =>
     .replace(/&quot;/g, '"');
 const yearOf = (date?: string | null) =>
   date ? Number(date.slice(0, 4)) || null : null;
+/**
+ * The episodes of a multi-episode file, numbered as its name is from `first`. An id is kept
+ * only when it is the matched source's own, as the NFO names it as that source's.
+ */
+const partsOf = (episodes: Episode[], first: number, ownIds = true): EpisodePart[] =>
+  episodes.map((item, index) => ({
+    episode: first + index,
+    title: item.title,
+    overview: item.overview || undefined,
+    aired: item.aired,
+    ...(ownIds ? { id: item.id } : {}),
+  }));
 
 
 export interface SearchInput {
@@ -717,6 +730,9 @@ export class Providers {
               episode: numbers[0]!,
               ...(numbers.length > 1 ? { episodeEnd: numbers.at(-1)! } : {}),
               episodeTitle: listed.map((item) => item.title).join(" & "),
+              ...(listed.length > 1
+                ? { parts: partsOf(listed, numbers[0]!, false) }
+                : {}),
               ...(listed[0]
                 ? { overview: listed[0].overview, aired: listed[0].aired }
                 : {}),
@@ -768,6 +784,17 @@ export class Providers {
               )
               .filter(Boolean)
               .join(" & "),
+            ...(found.length > 1
+              ? {
+                  parts: found.map((item, index) => ({
+                    episode: numbers[0]! + index,
+                    title:
+                      item.titles?.en_us || item.canonicalTitle || item.titles?.en_jp || "",
+                    overview: item.synopsis ?? undefined,
+                    aired: item.airdate ?? undefined,
+                  })),
+                }
+              : {}),
             overview: first.synopsis || candidate.overview,
             aired: first.airdate ?? undefined,
           },
@@ -1071,6 +1098,7 @@ export class Providers {
           ...candidate,
           ...numbers,
           episodeTitle: aired.map((item) => item.title).join(" & "),
+          ...(aired.length > 1 ? { parts: partsOf(aired, numbers.episode) } : {}),
           episodeId: first.id,
           overview: first.overview,
           aired: first.aired,
@@ -1261,6 +1289,7 @@ export class Providers {
         episode,
         ...(last > episode ? { episodeEnd: last } : {}),
         episodeTitle: found.map((item) => item.title).join(" & "),
+        ...(found.length > 1 ? { parts: partsOf(found, episode) } : {}),
         episodeId: first.id,
         overview: first.overview,
         aired: first.aired,
