@@ -166,7 +166,7 @@ Preview opens once every group is confirmed or removed.
 
 ### 4. Apply
 
-**Apply** opens a native confirmation. Renamed files leave the queue; everything else stays. If a file changed or a destination appeared since the preview, the batch stops before renaming anything, the queue keeps every confirmed match, and Preview is built again for you to check and apply. The wizard ends on **Done**, which says how many operations completed and where.
+**Apply** starts the batch straight away: Preview is the confirmation, so no dialog asks again. Renamed files leave the queue; everything else stays. If a file changed or a destination appeared since the preview, the batch stops before renaming anything, the queue keeps every confirmed match, and Preview is built again for you to check and apply. The wizard ends on **Done**, which says how many operations completed and where.
 
 Once pressed, **Apply** stops responding and counts the changes made. Before the first change it checks that every file is still where Preview found it, which can take a while on a network share. The list then follows the batch: the group being worked on is selected, and each change is marked as it is made. The window holds still until the batch ends: the list, the options, the steps, History, Settings and adding files all wait, so nothing you click by mistake can change or cancel it. **Stop** is the one way to end it early, and asks once more before it does. When the batch is done, its buttons wait a moment before they respond, so a click meant for Apply does not leave the page. Undoing in History counts on its button the same way. Stop lets the file in hand finish and records where the batch stopped, and History can undo what was done.
 

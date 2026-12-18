@@ -273,9 +273,17 @@ test("a picked folder is added and remembered for the next picker", async (t) =>
   assert.deepEqual(pickers.at(-1)!.properties, ["openFile", "multiSelections"]);
 });
 
-test("apply needs the preview it was shown, and removing a batch asks first", async (t) => {
-  const { call, answers, boxes, exists } = await setup(t);
+test("apply needs the preview it was shown and asks nothing more, and removing a batch asks first", async (t) => {
+  const { call, answers, boxes, exists, session } = await setup(t);
   await assert.rejects(call("apply", "no-such-preview"), /Open Preview again/);
+  // Preview is the confirmation: with the plan it showed, apply starts without a dialog.
+  const applied: string[] = [];
+  t.mock.method(session, "pending", (id: string) =>
+    id === "shown" ? ({ operations: [] } as unknown as ReturnType<Session["pending"]>) : null,
+  );
+  t.mock.method(session, "apply", async (id: string) => (applied.push(id), { completed: 0 }));
+  assert.deepEqual(await call("apply", "shown"), { completed: 0 });
+  assert.deepEqual(applied, ["shown"]);
   assert.equal(boxes.length, 0);
   answers.messageBox = 0;
   assert.deepEqual(await call("removeBatch", "anything"), { canceled: true });

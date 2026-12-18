@@ -308,15 +308,9 @@ export async function registerHandlers(options: HandlerOptions): Promise<void> {
   register("apply", (id) =>
     guard.run("apply", async (signal) => {
       const plan = session.pending(text(id, "preview"));
+      // No dialog asks again: Preview is the confirmation, and the window holds still once
+      // Apply is pressed, so a second press cannot start another batch.
       if (!plan) throw new Error("The queue changed. Open Preview again first.");
-      const confirmed = await confirmDialog(
-        "Apply these changes?",
-        `Apply ${plan.operations.length} file operations?`,
-        "The batch is recorded in History so it can be undone. Existing files are never overwritten.",
-        "Apply changes",
-      );
-      // Asked to stop while the confirmation was open.
-      if (!confirmed || signal.aborted) return { canceled: true };
       return await session.apply(id, signal, progressOf("apply"));
     }),
   );
