@@ -235,21 +235,11 @@ async function start() {
         }
       });
     }
-    // Set once a close is let through, so the load it cuts short is not logged as a failure.
-    let closing = false;
-    const window = mainWindow;
-    window.on("close", (event) => {
-      if (guard.request("close")) closing = true;
-      else event.preventDefault();
+    mainWindow.on("close", (event) => {
+      if (!guard.request("close")) event.preventDefault();
     });
-    window.on("closed", () => (mainWindow = undefined));
-    window.loadURL(uiUrl).catch((error: unknown) => {
-      // Closing the window before the page has finished loading, images and all, aborts the
-      // load. Nothing failed, so it is not an error.
-      const aborted = (error as { code?: unknown } | null)?.code === "ERR_ABORTED";
-      if (aborted && (closing || window.isDestroyed())) return;
-      log.error("Loading the window", error);
-    });
+    mainWindow.on("closed", () => (mainWindow = undefined));
+    mainWindow.loadURL(uiUrl).catch((error: unknown) => log.error("Loading the window", error));
   }
   // macOS keeps its menu: it sits in the system bar, not the window, and
   // copy, paste and quit stop working without it. Its View menu, with reload
