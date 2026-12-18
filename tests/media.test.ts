@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { makeNfo, makeShowNfo } from "../core/media.ts";
+import { parseFilename } from "../core/parse.ts";
 import {
   JELLYFIN_TEMPLATES,
+  nameOf,
   PLEX_TEMPLATES,
   renderTemplate,
   safeName,
@@ -249,4 +251,46 @@ test("a file of several episodes gets one episodedetails for each", () => {
   // Without the parts, one block under the joined title, as before.
   const { parts: _, ...joined } = { ...severance, episodeEnd: 2, episodeTitle: "A & B", parts: [] };
   assert.equal(makeNfo(joined).match(/<episodedetails>/g)?.length, 1);
+});
+
+test("the Plex preset names a file named by date by its date, without a TVmaze era's year", () => {
+  // As TVmaze lists The Daily Show today: one show per era, this one from 2023, with its own
+  // season numbers. Plex matched these names, and not the numbered ones, to the right episodes.
+  const daily: MediaLike = {
+    title: "The Daily Show",
+    year: 2023,
+    kind: "tv",
+    provider: "tvmaze",
+    id: 66198,
+    season: 2,
+    episode: 1,
+    episodeTitle: "Zanny Minton Beddoes",
+    aired: "2024-02-12",
+  };
+  const byDate = { episode: null, airDate: "2024-02-12" };
+  assert.deepEqual(validateTemplate(PLEX_TEMPLATES.dated!, "tv"), []);
+  assert.deepEqual(nameOf(PLEX_TEMPLATES, daily, byDate), [
+    "The Daily Show",
+    "The Daily Show - 2024-02-12 - Zanny Minton Beddoes",
+  ]);
+  // The name reads back as the same day.
+  assert.equal(parseFilename("The Daily Show - 2024-02-12 - Zanny Minton Beddoes.mkv").airDate, "2024-02-12");
+  // A TMDB match's year is the show's own, and stays.
+  assert.deepEqual(nameOf(PLEX_TEMPLATES, { ...daily, provider: "tmdb", id: 2224, year: 1996, season: 29 }, byDate), [
+    "The Daily Show (1996)",
+    "The Daily Show (1996) - 2024-02-12 - Zanny Minton Beddoes",
+  ]);
+  // A file named by its numbers, a match with no air date, and a layout without a dated template
+  // (Jellyfin's, or the person's own) are named by the episode template, as before.
+  const numbered = nameOf(PLEX_TEMPLATES, daily, { episode: 1, airDate: null });
+  assert.equal(numbered.at(-1), "The Daily Show (2023) - S02E01 - Zanny Minton Beddoes");
+  assert.equal(nameOf(PLEX_TEMPLATES, { ...daily, aired: undefined }, byDate).length, 3);
+  assert.equal(nameOf(JELLYFIN_TEMPLATES, daily, byDate).length, 3);
+  assert.equal(nameOf({ movie: PLEX_TEMPLATES.movie, episode: PLEX_TEMPLATES.episode }, daily, byDate).length, 3);
+  assert.equal(nameOf(PLEX_TEMPLATES, daily).length, 3);
+  // Films are never named by date.
+  assert.deepEqual(nameOf(PLEX_TEMPLATES, { title: "Arrival", year: 2016, kind: "movie" }, byDate), [
+    "Arrival (2016)",
+    "Arrival (2016)",
+  ]);
 });

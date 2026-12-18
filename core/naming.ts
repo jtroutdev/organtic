@@ -15,6 +15,8 @@ export const PLEX_TEMPLATES: NamingTemplates = {
   movie: "{title} ({year})/{title} ({year})",
   episode:
     "{title} ({year})/Season {season:00}/{title} ({year}) - S{season:00}E{episode:00} - {episodeTitle}",
+  // Plex's form for a show named by date, which it places by the date alone (see nameOf).
+  dated: "{title} ({year})/{title} ({year}) - {airdate} - {episodeTitle}",
 };
 
 /**
@@ -172,5 +174,31 @@ export function renderTemplate(template: string, media: MediaLike): string[] {
         .replace(/(?: -)+ - /g, " - ")
         .replace(/^[\s-]+|[\s-]+$/g, ""),
     ),
+  );
+}
+
+/**
+ * The name a file is given: its match rendered by the template for its kind. A file named by
+ * its air date is named by it again where the layout has a template for that (the Plex
+ * preset's): Plex places such an episode by its date, and the source's season and episode
+ * numbers may not be the ones Plex's catalogue uses. A TVmaze match's year is left out there,
+ * because TVmaze may list a long-running show once per era, and that era's year sends Plex to
+ * another show.
+ */
+export function nameOf(
+  templates: NamingTemplates,
+  media: MediaLike,
+  parsed?: { episode: number | null; airDate: string | null },
+): string[] {
+  if (media.kind !== "tv") return renderTemplate(templates.movie, media);
+  const byDate =
+    templates.dated &&
+    parsed?.episode === null &&
+    parsed.airDate &&
+    /^\d{4}-\d{2}-\d{2}$/.test(media.aired ?? "");
+  if (!byDate) return renderTemplate(templates.episode, media);
+  return renderTemplate(
+    templates.dated!,
+    media.provider === "tvmaze" ? { ...media, year: null } : media,
   );
 }

@@ -145,6 +145,11 @@ export type Operation =
 export interface NamingTemplates {
   movie: string;
   episode: string;
+  /**
+   * An episode from a file named by its air date, where the layout names it by date again.
+   * Without one, such an episode is named by `episode` like any other.
+   */
+  dated?: string;
 }
 
 export interface PlanOptions {
