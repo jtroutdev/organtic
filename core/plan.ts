@@ -4,7 +4,7 @@
  * so the desktop app plans with the real filesystem and the browser preview plans with its
  * example files, through this one piece of code.
  */
-import { VIDEO_EXTENSIONS, SUBTITLE_EXTENSIONS, makeNfo } from "./media.ts";
+import { VIDEO_EXTENSIONS, SUBTITLE_EXTENSIONS, makeNfo, makeShowNfo } from "./media.ts";
 import { normalizeTitle, parseStem } from "./parse.ts";
 import { nameVersions } from "./versions.ts";
 import { nameOf, PLEX_TEMPLATES, safeName } from "./naming.ts";
@@ -264,6 +264,8 @@ export async function createPlan(
   // NFO files on their way to a new name, and the ones that would be written if none arrives.
   const nfos = new Set<string>();
   const unwritten: { target: string; media: Selection["media"]; changes: Changes }[] = [];
+  // tvshow.nfo for each show folder, written once every move into it is known.
+  const showNfos = new Map<string, { target: string; media: Selection["media"]; changes: Changes }>();
   const list = async (dir: string) => {
     let entries = listings.get(dir);
     if (!entries) {
@@ -476,6 +478,11 @@ export async function createPlan(
         !(await list(folder)).has(key(nfoName))
       )
         unwritten.push({ target: path.join(folder, nfoName), media, changes });
+      // A show's NFO, like its artwork, belongs to its own folder.
+      if (options.nfo && media.kind === "tv" && options.organize !== false && segments.length) {
+        const target = path.join(await titleFolder(), "tvshow.nfo");
+        if (!showNfos.has(key(target))) showNfos.set(key(target), { target, media, changes });
+      }
       // Artwork belongs to a title's own folder, so it needs a template that makes one.
       // It is decided after the loop, once everything being moved into each folder is known.
       if (options.artwork && options.organize !== false && segments.length) {
@@ -606,6 +613,14 @@ export async function createPlan(
         }
       }
     }
+  // A tvshow.nfo already there, or one following the show from its old folder, is kept.
+  const arriving = new Set(operations.map((op) => key(op.target)));
+  for (const { target, media, changes } of showNfos.values()) {
+    if (arriving.has(key(target))) continue;
+    if ((await list(path.dirname(target))).has(key(path.basename(target)))) continue;
+    operations.push({ type: "write", target, content: makeShowNfo(media) });
+    changes.push({ source: null, target });
+  }
   const artwork = new Set<string>();
   // What each folder will be given, by name.
   const arrivals = new Map<string, string[]>();

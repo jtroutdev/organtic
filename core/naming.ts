@@ -19,8 +19,12 @@ export const PLEX_TEMPLATES: NamingTemplates = {
   dated: "{title} ({year})/{title} ({year}) - {airdate} - {episodeTitle}",
 };
 
+/**
+ * Jellyfin's layout. A film's file carries the folder's ID tag as well: Jellyfin groups
+ * copies of a film as versions only when every file name starts with the folder's name.
+ */
 export const JELLYFIN_TEMPLATES: NamingTemplates = {
-  movie: "{title} ({year}) [{idsource}id-{id}]/{title} ({year})",
+  movie: "{title} ({year}) [{idsource}id-{id}]/{title} ({year}) [{idsource}id-{id}]",
   episode:
     "{title} ({year}) [{idsource}id-{id}]/Season {season:00}/{title} S{season:00}E{episode:00} {episodeTitle}",
 };

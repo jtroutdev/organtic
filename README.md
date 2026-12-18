@@ -239,7 +239,7 @@ Settings offers a **Plex** preset (the default), a **Jellyfin** preset, and **Cu
 </p>
 
 - The Plex preset names folders by title and year alone, which is what Plex matches on. Its optional `{tmdb-…}` folder tag is left out, because braces have to be written as `%7B` and `%7D` wherever a path becomes a URL. A custom template can add the tag back as `{{idsource}-{id}}`.
-- The Jellyfin preset keeps that player's `[tmdbid-…]` tag.
+- The Jellyfin preset keeps that player's `[tmdbid-…]` tag, on a film's file as well as its folder: Jellyfin groups copies of a film as versions only when each file's name starts with the folder's.
 - A show matched on TVmaze is tagged from the IDs TVmaze lists for it, and gets no tag if it lists neither.
 - Names are made safe for every platform: characters a filesystem refuses, Unicode direction overrides that can make a file display under another name, and the device names Windows reserves are all dealt with. A dot at the start of a name is dropped, since it would hide the folder or file on Linux and macOS, and from Plex and Jellyfin: `.hack//SIGN` becomes `hack SIGN (2002)`.
 
@@ -402,7 +402,15 @@ A Kitsu show on Matching has a **Number seasons and episodes as** switch between
 - A show's own files (`tvshow.nfo`, its `poster`, `fanart`, `banner` and similar, and season posters kept in the show folder) move to the new show folder only when the whole show is reorganised: every video under the old show folder, at any depth, is in the batch and they all end up under one title. One episode left out, or an unconfirmed extras folder, keeps them where they are.
 - Where an existing NFO or image is arriving, a new one is not written or downloaded.
 
-**New NFO files** contain title, year, plot, provider ID, and episode information. Text is written as it reads: only `&`, `<` and `>` are escaped, so apostrophes and quotation marks appear as themselves. Control characters that XML does not allow are left out, so a stray one in a source's text cannot make the file unreadable. Existing NFO files are never replaced. Naming compatibility does not imply NFO support in every media player. Cross-player integration has not been tested.
+**New NFO files** contain title, year, plot and episode information.
+
+- A film's NFO lists every catalogue ID the match knows: the source's own, and TMDB, TVDB and IMDb where known, with TMDB's as the default. A film matched on Kitsu can then be looked up in the catalogue a media server uses.
+- An episode's NFO carries only the episode's own ID. Kitsu has none for episodes, so an episode matched there carries none.
+- A file holding several episodes gets one `<episodedetails>` for each, so Kodi and Jellyfin show each episode under its own title.
+- A show's folder gets a `tvshow.nfo` with its title, year and IDs, when it has none and none is following it from its old folder. Kodi adds a show from local information only when it has one. It needs a template that makes a show folder, so nothing is written there when files are renamed in place.
+- Text is written as it reads: only `&`, `<` and `>` are escaped, so apostrophes and quotation marks appear as themselves. Control characters that XML does not allow are left out, so a stray one in a source's text cannot make the file unreadable.
+- Existing NFO files are never replaced.
+- Read by Jellyfin 12.4 and Kodi 21.3 in a test on a small library; Plex ignores NFO files. Kodi does not read a show's year from `tvshow.nfo`.
 
 **New artwork** is a poster and a backdrop downloaded into each title's folder as `poster.jpg` and `fanart.jpg`, names Plex, Jellyfin and Kodi all read; Plex needs "Use local assets" enabled for the library.
 
@@ -441,6 +449,9 @@ By default files are organised into Plex folders (`Show (2022)/Season 01/…`, `
 - **Journals are plain files.** Journal files in Electron's per-user application data directory contain absolute paths and metadata. They are local and not encrypted. Keep them until you no longer need recovery. The saved queue, `queue.json`, is beside them and holds the paths of the files in the queue.
 - **One drive per group.** Files are never moved across volumes.
 - **Not supported.** Disc structures, music, and embedded container metadata.
+- **TVmaze specials.** TVmaze gives specials no number, so a show matched there cannot name an `S00` file; the file is reported and left where it is.
+- **Shows named by air date on TVmaze, outside the Plex preset.** TVmaze may list a long-running show as several shows, one per era or host. With the Jellyfin preset or your own templates, a dated file is named by that show's own seasons, `The Daily Show (2023)/Season 02/…`, which Jellyfin could not identify online. Choose the TMDB match where there is one. The Plex preset names such files by date; see [Episodes named by air date](#episodes-named-by-air-date).
+- **Season posters in Kodi.** Kodi did not show the season posters saved beside the episodes in a test.
 - **Not yet done.** Installers are unsigned, only Linux has been built locally, and the no-hard-link fallback has not been run on real exFAT or SMB volumes.
 
 The screenshots are of the dark theme in example mode, which uses example files and a canned catalogue.

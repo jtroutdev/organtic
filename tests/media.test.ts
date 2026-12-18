@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { makeNfo } from "../core/media.ts";
+import { makeNfo, makeShowNfo } from "../core/media.ts";
 import { parseFilename } from "../core/parse.ts";
 import {
   JELLYFIN_TEMPLATES,
@@ -181,6 +181,76 @@ test("NFO text drops the control characters XML 1.0 forbids and keeps tabs and n
   assert.match(nfo, /<title>BadShow<\/title>/);
   assert.match(nfo, /<plot>Line one\nLine\ttwo<\/plot>/);
   assert.doesNotMatch(nfo, /[\x00-\x08\x0b\x0c\x0e-\x1f￿]/);
+});
+
+test("the Jellyfin preset tags a film's file as well as its folder, so its copies group as versions", () => {
+  const film: MediaLike = { title: "Spirited Away", year: 2001, kind: "movie", provider: "tmdb", id: 129 };
+  assert.deepEqual(renderTemplate(JELLYFIN_TEMPLATES.movie, film), [
+    "Spirited Away (2001) [tmdbid-129]",
+    "Spirited Away (2001) [tmdbid-129]",
+  ]);
+  // Without an ID, neither has a tag or stray brackets.
+  assert.deepEqual(renderTemplate(JELLYFIN_TEMPLATES.movie, { ...film, provider: "kitsu", id: 176 }), [
+    "Spirited Away (2001)",
+    "Spirited Away (2001)",
+  ]);
+});
+
+test("a film's and a show's NFO carry every catalogue ID known, TMDB's as the default", () => {
+  const film = makeNfo({
+    title: "Spirited Away",
+    year: 2001,
+    kind: "movie",
+    provider: "kitsu",
+    id: 176,
+    tmdbId: 129,
+    imdbId: "tt0245429",
+  });
+  assert.match(film, /<uniqueid type="kitsu">176<\/uniqueid>/);
+  assert.match(film, /<uniqueid type="tmdb" default="true">129<\/uniqueid>/);
+  assert.match(film, /<uniqueid type="imdb">tt0245429<\/uniqueid>/);
+  // Only one default, and an ID in an unexpected shape is left out.
+  assert.equal(makeNfo({ title: "X", kind: "movie", provider: "tmdb", id: 1, imdbId: "../x" }).match(/<uniqueid/g)?.length, 1);
+  // Without a TMDB ID the matched source's own is the default.
+  assert.match(makeNfo({ title: "X", kind: "movie", provider: "kitsu", id: 5 }), /type="kitsu" default="true"/);
+
+  const show = makeShowNfo({ ...severance, provider: "tvmaze", id: 44933, tvdbId: 371980, imdbId: "tt11280740" });
+  assert.match(show, /^<\?xml[^>]+>\n<tvshow>\n  <title>Severance<\/title>\n  <year>2022<\/year>/);
+  assert.match(show, /<uniqueid type="tvmaze" default="true">44933<\/uniqueid>/);
+  assert.match(show, /<uniqueid type="tvdb">371980<\/uniqueid>/);
+  assert.match(show, /CC BY-SA/);
+  assert.doesNotMatch(show, /<season>|<episode>|Good News/);
+  // An episode carries only its own ID: the show's are not the episode's.
+  const episode = makeNfo({ ...severance, provider: "tvmaze", id: 44933, episodeId: 2001, tvdbId: 371980 });
+  assert.deepEqual(episode.match(/<uniqueid[^>]*>[^<]*/g), ['<uniqueid type="tvmaze" default="true">2001']);
+  // Kitsu has no IDs for episodes, and the entry's is not one.
+  assert.doesNotMatch(makeNfo({ ...severance, provider: "kitsu", id: 7442 }), /<uniqueid/);
+});
+
+test("a file of several episodes gets one episodedetails for each", () => {
+  const nfo = makeNfo({
+    ...severance,
+    provider: "tvmaze",
+    id: 44933,
+    season: 2,
+    episode: 1,
+    episodeEnd: 2,
+    episodeTitle: "Hello & Goodbye",
+    episodeId: 21,
+    parts: [
+      { episode: 1, title: "Hello", overview: "First.", aired: "2025-01-17", id: 21 },
+      { episode: 2, title: "Goodbye", id: 22 },
+    ],
+  });
+  const blocks = nfo.split("</episodedetails>").filter((block) => block.includes("<episodedetails>"));
+  assert.equal(blocks.length, 2);
+  assert.match(blocks[0]!, /<title>Hello<\/title>[\s\S]*<plot>First\.<\/plot>[\s\S]*<episode>1<\/episode>[\s\S]*<aired>2025-01-17<\/aired>[\s\S]*>21<\/uniqueid>/);
+  assert.match(blocks[1]!, /<title>Goodbye<\/title>[\s\S]*<season>2<\/season>\n  <episode>2<\/episode>[\s\S]*>22<\/uniqueid>/);
+  assert.doesNotMatch(blocks[1]!, /<plot>|<aired>/);
+  assert.equal(nfo.match(/<\?xml/g)?.length, 1);
+  // Without the parts, one block under the joined title, as before.
+  const { parts: _, ...joined } = { ...severance, episodeEnd: 2, episodeTitle: "A & B", parts: [] };
+  assert.equal(makeNfo(joined).match(/<episodedetails>/g)?.length, 1);
 });
 
 test("the Plex preset names a file named by date by its date, without a TVmaze era's year", () => {
