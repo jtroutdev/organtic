@@ -496,8 +496,9 @@ export async function createPlan(
         if (version) changes.at(-1)!.note = version.note;
       }
       const oldStem = path.basename(file.path, path.extname(file.path));
-      if (target !== file.path) {
-        // Files named after the video travel with it: subtitles, its NFO, its artwork.
+      {
+        // Files named after the video travel with it: subtitles, its NFO, its artwork. A video
+        // that keeps its name still gathers subtitles from a Subs folder beside it.
         const named = ((await companionsOf(parent)).get(oldStem) ?? []).filter(
           ({ subtitle, sidecar }) =>
             (subtitle && options.subtitles !== false) || (sidecar && options.sidecars !== false),
@@ -534,9 +535,12 @@ export async function createPlan(
         for (const { source, ext, suffix } of ordered) {
           const ending = suffix ?? `${tagFor(source)}${path.extname(source)}`;
           const arriving = path.join(folder, `${newStem}${ending}`);
+          if (arriving === source) continue;
           add(await moveOperation(source, arriving, env));
           if (ext === "nfo") nfos.add(key(arriving));
         }
+      }
+      if (target !== file.path) {
         // Remember where this folder's videos are going, for the artwork that belongs to the folder.
         const leaving = departures.get(parent) ?? {
           folders: new Set<string>(),
