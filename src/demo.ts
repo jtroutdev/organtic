@@ -3,6 +3,7 @@
 import type { MediaApi } from "../core/api.ts";
 import { parseMediaPath } from "../core/parse.ts";
 import { musicParsed, trackHints } from "../core/music.ts";
+import { bufferSource } from "../core/tags.ts";
 import { createPlan } from "../core/plan.ts";
 import type { PathOps, PlanFs } from "../core/plan.ts";
 import { Providers } from "../core/providers.ts";
@@ -327,10 +328,36 @@ const posix: PathOps = {
   },
 };
 
+/**
+ * The start of an example track as the flac encoder leaves it: stream information, a short
+ * comment block and padding for tags to grow into. The album's last two tracks have no
+ * padding, to show a file whose tags are left as they are.
+ */
+function exampleTagSpace(file: string) {
+  const roomy = !/ - (Lucky|The Tourist)\.flac$/.test(file);
+  const vendor = new TextEncoder().encode("reference libFLAC 1.4.3");
+  const comment = [vendor.length, 0, 0, 0, ...vendor, 0, 0, 0, 0];
+  const padding = roomy ? [0x81, 0, 0x10, 0, ...new Uint8Array(0x1000)] : [];
+  return new Uint8Array([
+    ...new TextEncoder().encode("fLaC"),
+    0, 0, 0, 34, ...new Uint8Array(34),
+    roomy ? 4 : 0x84, 0, 0, comment.length, ...comment,
+    ...padding,
+  ]);
+}
+
 /** The real planner, over the example files. */
 const planner: Planner = {
   createPlan(selections, options) {
-    return createPlan(selections, options, { fs: memoryPlanFs(files), path: posix });
+    return createPlan(selections, options, {
+      fs: memoryPlanFs(files),
+      path: posix,
+      openTags: async (file) => ({
+        source: bufferSource(exampleTagSpace(file)),
+        links: 1,
+        close: async () => {},
+      }),
+    });
   },
   async applyPlan(plan, signal, onProgress) {
     // Nothing is moved here, but the batch takes long enough to watch its progress and stop it.

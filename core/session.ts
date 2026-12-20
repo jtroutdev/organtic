@@ -1247,6 +1247,7 @@ export class Session {
       nfo,
       removeEmpty,
       artwork,
+      tags,
     } = this.settings;
     const plan = await this.planner.createPlan(
       selections.map(({ file, media, sourceRoot }) => ({
@@ -1254,7 +1255,7 @@ export class Session {
         media,
         sourceRoot,
       })),
-      { templates, organize, subtitles, sidecars, nfo, removeEmpty, artwork },
+      { templates, organize, subtitles, sidecars, nfo, removeEmpty, artwork, tags },
     );
     this.plan = { plan, fileIds: selections.map(({ file }) => file.id) };
 
@@ -1281,6 +1282,10 @@ export class Session {
     plan.operations.forEach((op, index) => {
       if (op.type !== "mkdir" && op.type !== "rmdir" && !stepOf.has(op.target))
         stepOf.set(op.target, index);
+    });
+    const tagStep = new Map<string, number>();
+    plan.operations.forEach((op, index) => {
+      if (op.type === "tag") tagStep.set(op.target, index);
     });
     const attached = new Set<object>();
     // Each file's plan and problems, found by path rather than by going through the plan.
@@ -1324,11 +1329,13 @@ export class Session {
       const planned = bySource.get(file.path);
       const failed = problemFor(issuesBySource.get(file.path));
       if (failed) entry.problems.push(`${file.name}: ${failed}`);
-      for (const { source: from, target, artwork, note } of planned?.changes ?? []) {
+      for (const { source: from, target, artwork, tags, note } of planned?.changes ?? []) {
         const item: PreviewItem = {
           fileId: file.id,
           kind:
-            artwork || (from && PICTURE.test(from))
+            tags !== undefined
+              ? "tags"
+              : artwork || (from && PICTURE.test(from))
               ? "artwork"
               : !from || /\.nfo$/i.test(from)
                 ? "metadata"
@@ -1341,7 +1348,8 @@ export class Session {
           from: from && relativeTo(from, this.files.get(file.id)!.root),
           problem: problemFor(issuesByTarget.get(target)),
           note: note ?? null,
-          step: stepOf.get(target) ?? null,
+          // A track's tags are written by their own operation, after its move.
+          step: tags === true ? (tagStep.get(target) ?? null) : tags === false ? null : (stepOf.get(target) ?? null),
         };
         entry.items.push(item);
       }
@@ -1396,6 +1404,8 @@ export class Session {
         subtitles: count("subtitle"),
         metadata: count("metadata"),
         artwork: count("artwork"),
+        tags: items.filter((item) => item.kind === "tags" && item.note === null).length,
+        untagged: items.filter((item) => item.kind === "tags" && item.note !== null).length,
         folders: folders.length,
         removed: removed.length,
         renamed: renames.length,

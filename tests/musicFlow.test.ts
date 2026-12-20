@@ -7,12 +7,14 @@ import path from "node:path";
 import { applyPlan, createPlan, followedRedirect, scanPaths, scanSaved, undoBatch } from "../core/files.ts";
 import { Providers } from "../core/providers.ts";
 import { readSavedQueue } from "../core/savedQueue.ts";
+import { bufferSource, readTags } from "../core/tags.ts";
 import { Session } from "../core/session.ts";
 import { mergeSettings } from "../core/settings.ts";
 import type { AppSettings } from "../core/types.ts";
 
-// Audio files as FLAC writes them: the stream marker, then one Vorbis comment block.
-function flac(fields: Record<string, string | number>) {
+// Audio files as FLAC writes them: the stream marker, its stream information, one Vorbis comment block, and
+// with `padding`, the room after it that the flac encoder leaves for tags to grow into.
+function flac(fields: Record<string, string | number>, padding = 0) {
   const comments = Object.entries(fields).map(([key, value]) => Buffer.from(`${key}=${value}`, "utf8"));
   const le32 = (value: number) => {
     const bytes = Buffer.alloc(4);
@@ -25,8 +27,11 @@ function flac(fields: Record<string, string | number>) {
     le32(comments.length),
     ...comments.flatMap((comment) => [le32(comment.length), comment]),
   ]);
-  const head = Buffer.from([0x84, (block.length >> 16) & 255, (block.length >> 8) & 255, block.length & 255]);
-  return Buffer.concat([Buffer.from("fLaC"), head, block, Buffer.alloc(32, 0xff)]);
+  const head = Buffer.from([padding ? 4 : 0x84, (block.length >> 16) & 255, (block.length >> 8) & 255, block.length & 255]);
+  const room = padding ? Buffer.concat([Buffer.from([0x81, (padding >> 16) & 255, (padding >> 8) & 255, padding & 255]), Buffer.alloc(padding)]) : Buffer.alloc(0);
+  // STREAMINFO comes first in every FLAC file; zeros say nothing about the length.
+  const info = Buffer.concat([Buffer.from([0, 0, 0, 34]), Buffer.alloc(34)]);
+  return Buffer.concat([Buffer.from("fLaC"), info, head, block, room, Buffer.alloc(32, 0xff)]);
 }
 
 const STANDARD = "11111111-1111-4111-8111-111111111111";
@@ -389,4 +394,105 @@ test("a cover that redirects elsewhere or too often is skipped, and the tracks s
     ]);
   }
   assert.equal(hops, 6, "the first request and five redirects, then no more");
+});
+
+// ---- Writing tags ----
+
+const ALBUM_DIR = "Radiohead/OK Computer (1997)";
+const tagsAt = async (file: string) => readTags(bufferSource(new Uint8Array(await fs.readFile(file))));
+
+test("with tags on, a track with room gets its album tags in place, and undo puts the old bytes back", async (t) => {
+  const roomy = flac({ ...TAGS, TITLE: "airbag", TRACKNUMBER: 1 }, 2048);
+  const tight = flac({ ...TAGS, TITLE: "Paranoid Android", TRACKNUMBER: 2 });
+  const { dir, session, journals, album } = await setup(
+    t,
+    { "Downloads/Rip/01.flac": roomy, "Downloads/Rip/02.flac": tight },
+    { root: "Downloads", settings: { tags: true } },
+  );
+  session.confirm(album().key);
+  const preview = await session.preview();
+  assert.equal(preview.blocked, false);
+  assert.deepEqual([preview.counts.audio, preview.counts.tags, preview.counts.untagged], [2, 1, 1]);
+  const tagItems = preview.groups[0]!.items.filter((item) => item.kind === "tags");
+  assert.deepEqual(
+    tagItems.map((item) => [item.to, item.note]),
+    [
+      [`${ALBUM_DIR}/01 - Airbag.flac`, null],
+      [`${ALBUM_DIR}/02 - Paranoid Android.flac`, "Its tags have no room to grow, and the file is not rewritten to make some."],
+    ],
+  );
+  assert.equal(typeof tagItems[0]!.step, "number");
+  assert.equal(tagItems[1]!.step, null);
+
+  const result = await session.apply(preview.id);
+  assert.deepEqual(result.warnings, []);
+  const first = path.join(dir, "Downloads", ALBUM_DIR, "01 - Airbag.flac");
+  const second = path.join(dir, "Downloads", ALBUM_DIR, "02 - Paranoid Android.flac");
+  const written = await tagsAt(first);
+  assert.deepEqual(
+    [written.title, written.albumArtist, written.album, written.track, written.trackTotal, written.releaseId],
+    ["Airbag", "Radiohead", "OK Computer", 1, 2, STANDARD],
+  );
+  assert.equal((await fs.stat(first)).size, roomy.length);
+  assert.deepEqual(await fs.readFile(second), tight);
+  // A batch that writes tags is recorded in the journal format that knows how to undo them.
+  const record = (await fs.readFile(path.join(journals, `${result.id}.jsonl`), "utf8")).split("\n")[0]!;
+  assert.equal(JSON.parse(record).version, 2);
+
+  await undoBatch(result.id, journals);
+  assert.deepEqual(await fs.readFile(path.join(dir, "Downloads/Rip/01.flac")), roomy);
+  assert.deepEqual(await fs.readFile(path.join(dir, "Downloads/Rip/02.flac")), tight);
+});
+
+test("tags are off by default, and a track sharing its data through a hard link is left alone", async (t) => {
+  const roomy = flac({ ...TAGS, TITLE: "Airbag", TRACKNUMBER: 1 }, 2048);
+  const off = await setup(t, { "Rip/01.flac": roomy });
+  off.session.confirm(off.album().key);
+  const plain = await off.session.preview();
+  assert.deepEqual([plain.counts.tags, plain.counts.untagged], [0, 0]);
+  assert.ok(plain.groups[0]!.items.every((item) => item.kind !== "tags"));
+
+  const { dir, session, album } = await setup(t, { "Downloads/Rip/01.flac": roomy }, { root: "Downloads", settings: { tags: true } });
+  // As a torrent client seeding the download keeps it under a second name.
+  await fs.link(path.join(dir, "Downloads/Rip/01.flac"), path.join(dir, "seeding.flac"));
+  session.confirm(album().key);
+  const preview = await session.preview();
+  assert.deepEqual([preview.counts.tags, preview.counts.untagged], [0, 1]);
+  assert.match(preview.groups[0]!.items.find((item) => item.kind === "tags")!.note!, /hard link/);
+  await session.apply(preview.id);
+  assert.deepEqual(await fs.readFile(path.join(dir, "seeding.flac")), roomy);
+});
+
+test("tags changed after the preview are left alone and the batch goes on; tags changed after the batch stop undo", async (t) => {
+  const roomy = flac({ ...TAGS, TITLE: "Airbag", TRACKNUMBER: 1 }, 2048);
+  const { dir, session, journals, album } = await setup(
+    t,
+    { "Rip/01.flac": roomy, "Rip/02.flac": flac({ ...TAGS, TITLE: "Paranoid Android", TRACKNUMBER: 2 }, 2048) },
+    { settings: { tags: true } },
+  );
+  // A whole-second time, so it can be put back exactly after the change below.
+  const when = new Date(1_700_000_000_000);
+  const changed = path.join(dir, "Rip/01.flac");
+  await fs.utimes(changed, when, when);
+  session.confirm(album().key);
+  const preview = await session.preview();
+  assert.equal(preview.counts.tags, 2);
+  // Another tagger edits the file between preview and apply, leaving its size and time as they were.
+  const edited = Buffer.from(roomy);
+  edited.write("TITLE=Airbog", edited.indexOf("TITLE=Airbag"), "utf8");
+  await fs.writeFile(changed, edited);
+  await fs.utimes(changed, when, when);
+  const result = await session.apply(preview.id);
+  assert.equal(result.warnings?.length, 1);
+  assert.match(result.warnings?.[0] ?? "", /changed since the preview/);
+  const first = path.join(dir, ALBUM_DIR, "01 - Airbag.flac");
+  const second = path.join(dir, ALBUM_DIR, "02 - Paranoid Android.flac");
+  assert.deepEqual(await fs.readFile(first), edited);
+  assert.equal((await tagsAt(second)).releaseId, STANDARD);
+
+  // Then the tagged track is edited again after the batch: undo stops rather than overwrite that.
+  const after = await fs.readFile(second);
+  after.write("X", after.indexOf("TITLE=Paranoid") + 6, "utf8");
+  await fs.writeFile(second, after);
+  await assert.rejects(undoBatch(result.id, journals), /Tags changed since the batch/);
 });

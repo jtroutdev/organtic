@@ -28,6 +28,7 @@ Organtic has one maintainer working in spare time. Expect a first reply within a
 
 - A file renamed, moved, replaced or deleted outside what the preview showed, or outside the folders chosen for the batch.
 - An existing file overwritten.
+- With album tags on, any change to a file other than its tag bytes, a file that grows, shrinks or is replaced, or tags written into a file that has more than one name.
 - A way for the interface, a file name, a folder name or a metadata source's answer to make the app read or write a path it was not given.
 - A saved TMDB token or TVDB key exposed: written unencrypted where a keychain is available, logged, or sent anywhere other than its own service.
 - Artwork or lists fetched from a host other than the ones the app names, or a download that escapes its limits on size and type. The one redirect followed is the Cover Art Archive's, to `archive.org` and hosts under it over HTTPS; a redirect followed anywhere else is a report.

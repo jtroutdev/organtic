@@ -157,13 +157,26 @@ export interface DownloadOperation {
   target: string;
 }
 
+/**
+ * Writes a track's album tags into the file in place: each range is overwritten with bytes of
+ * the same length, and the file never grows, shrinks or is replaced. `target` is where the file
+ * is by then, after its move; `fingerprint` is the file as previewed. The bytes are base64.
+ */
+export interface TagOperation {
+  type: "tag";
+  target: string;
+  fingerprint: Fingerprint;
+  ranges: { at: number; before: string; after: string }[];
+}
+
 export type Operation =
   | MkdirOperation
   | MoveOperation
   | WriteOperation
   | RmdirOperation
   | RenameOperation
-  | DownloadOperation;
+  | DownloadOperation
+  | TagOperation;
 
 export interface NamingTemplates {
   movie: string;
@@ -190,6 +203,8 @@ export interface PlanOptions {
   removeEmpty?: boolean;
   /** Download a poster and backdrop into each title's folder. Needs `organize`. */
   artwork?: boolean;
+  /** Write each album track's tags into the file, in place, for FLAC and MP3. */
+  tags?: boolean;
 }
 
 export interface MediaGroup {
@@ -257,7 +272,8 @@ export interface Plan {
     target: string;
     title: string;
     /** `note` explains a name the file did not get from its match alone, such as a version label. */
-    changes: { source: string | null; target: string; artwork?: boolean; note?: string }[];
+    /** `tags` is a track's tags: true when they are written, false with a `note` when left alone. */
+    changes: { source: string | null; target: string; artwork?: boolean; tags?: boolean; note?: string }[];
   }[];
   /** The same problems as `errors`, tied to the file or destination they concern. */
   issues: PlanIssue[];
@@ -443,7 +459,8 @@ export interface QueueUpdate {
 
 export interface PreviewItem {
   fileId: string;
-  kind: "video" | "audio" | "subtitle" | "metadata" | "artwork";
+  /** "tags" is a track's tags written in place, or left alone with a `note` saying why. */
+  kind: "video" | "audio" | "subtitle" | "metadata" | "artwork" | "tags";
   /** New path relative to its group's destination. */
   to: string;
   from: string | null;
@@ -485,6 +502,9 @@ export interface PreviewState {
     subtitles: number;
     metadata: number;
     artwork: number;
+    /** Tracks whose tags are written, and tracks whose tags are left as they are. */
+    tags: number;
+    untagged: number;
     folders: number;
     removed: number;
     renamed: number;
@@ -510,6 +530,8 @@ export interface AppSettings {
   removeEmpty: boolean;
   /** Download a poster and backdrop into each title's folder. */
   artwork: boolean;
+  /** Write album tags into FLAC and MP3 files, in place. */
+  tags: boolean;
   /** Language for titles, e.g. "en-US". */
   language: string;
   /** Set samples, trailers and extras aside on import. */

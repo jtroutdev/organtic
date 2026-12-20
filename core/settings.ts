@@ -13,6 +13,7 @@ export const BATCH_OPTIONS = [
   "nfo",
   "removeEmpty",
   "artwork",
+  "tags",
 ] as const;
 export type BatchOption = (typeof BATCH_OPTIONS)[number];
 
@@ -25,6 +26,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sidecars: true,
   removeEmpty: true,
   artwork: false,
+  tags: false,
   language: "en-US",
   skipExtras: true,
   autoMatch: true,
@@ -54,6 +56,7 @@ export function mergeSettings(
       | "sidecars"
       | "removeEmpty"
       | "artwork"
+      | "tags"
       | "skipExtras"
       | "autoMatch"
       | "animeTitles"
@@ -96,6 +99,7 @@ export function mergeSettings(
     sidecars: flag("sidecars"),
     removeEmpty: flag("removeEmpty"),
     artwork: flag("artwork"),
+    tags: flag("tags"),
     language:
       typeof raw.language === "string" &&
       /^[a-z]{2}(?:-[A-Z]{2})?$/.test(raw.language)
