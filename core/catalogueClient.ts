@@ -35,7 +35,7 @@ export function refusedRedirect(error: unknown): boolean {
   return cause instanceof Error && /redirect/i.test(cause.message);
 }
 
-const SOURCE_HOSTS = new Set(["www.themoviedb.org", "www.tvmaze.com", "kitsu.app", "kitsu.io"]);
+const SOURCE_HOSTS = new Set(["www.themoviedb.org", "www.tvmaze.com", "kitsu.app", "kitsu.io", "musicbrainz.org"]);
 /** The address to open for a match's page, or undefined when it is not one of the sources'. */
 export function sourcePage(address: unknown): string | undefined {
   if (typeof address !== "string" || !URL.canParse(address)) return undefined;

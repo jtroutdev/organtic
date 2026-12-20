@@ -408,7 +408,7 @@ All interactive components answer the same states.
 
 **Tick box.** 16px, drawn by the app so that the mixed state shows a dash. Its label is part of the target.
 
-**Tabs, steps, list views.** The current tab takes the accent soft tint. A finished step shows a success badge and is a button; the current step shows a primary badge; a step not yet reachable is plain text. List views are text tabs resting on the rule above the list, each with a count.
+**Tabs, steps, list views.** The current tab takes the accent soft tint. A finished step shows a success badge and is a button; the current step shows a primary badge; a step not yet reachable is plain text. List views are text tabs resting on the rule above the list, each with a count. An album's file table takes its Files and Tracks views in the first column heading, in place of the file count, so the table keeps its height.
 
 **Segmented set.** Two or three options in one outlined control. The option that is on takes the inverted fill.
 
@@ -422,7 +422,7 @@ Two selection idioms, never mixed: the **accent tint with a 1px accent edge** ma
 
 **Note.** How a group was read and matched, in `body-sm` on the soft fill of the group's status tone, with the banner's radius and padding and no button. It takes a line of its own, as wide as the pane's content.
 
-**Match card.** Poster, title, year, fit and actions. The chosen card takes the accent edge and tint.
+**Match card.** Poster, title, year, fit and actions. An album's card adds one muted `body-sm` line of artist, format, country and track count between the title and the fit, since editions of one album share a title; it is cut off with a tooltip rather than wrapped. An album has no poster, so its card shows the kind's placeholder. The chosen card takes the accent edge and tint.
 
 **File row.** Before and after side by side in mono. The problem being worked on is tinted warning soft from edge to edge.
 

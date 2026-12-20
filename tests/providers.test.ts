@@ -577,6 +577,7 @@ test("only a source's own secure page may be opened", () => {
     "https://www.themoviedb.org/movie/329865",
     "https://www.tvmaze.com/shows/44933/severance",
     "https://kitsu.app/anime/sousou-no-frieren",
+    "https://musicbrainz.org/release/11111111-1111-4111-8111-111111111111",
   ])
     assert.equal(sourcePage(address), address);
   for (const address of [
@@ -584,6 +585,7 @@ test("only a source's own secure page may be opened", () => {
     "https://www.themoviedb.org.example.com/movie/1",
     "https://user@kitsu.app/anime/x",
     "https://kitsu.app:8443/anime/x",
+    "https://evil.musicbrainz.org/release/x",
     "file:///etc/passwd",
     "javascript:alert(1)",
     "not an address",

@@ -390,6 +390,15 @@ test("settings reject unusable templates and ignore junk", () => {
     () => mergeSettings({ preset: "custom", templates: { movie: "{nope}", episode: "{title}" } }),
     /Films: Unknown placeholder \{nope\}.*TV episodes: The filename must include \{season\}/,
   );
+  // Every preset names albums the same way; custom settings saved before music take that too.
+  assert.equal(mergeSettings({ preset: "jellyfin" }).templates.music, "{albumartist}/{album} ({year})/{disc}-{track:00} - {title}");
+  assert.equal(custom.templates.music, DEFAULT_SETTINGS.templates.music);
+  const albums = mergeSettings({ preset: "custom", templates: { movie: "{title}", episode: "{title} {season}x{episode}", music: "{artist} - {album}/{track:00} {title}" } });
+  assert.equal(albums.templates.music, "{artist} - {album}/{track:00} {title}");
+  assert.throws(
+    () => mergeSettings({ preset: "custom", templates: { movie: "{title}", episode: "{title} {season}x{episode}", music: "{album}/{title}" } }),
+    /Albums: /,
+  );
 });
 
 test("a wrongly read season or episode can be corrected per file", async (t) => {

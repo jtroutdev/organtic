@@ -206,6 +206,16 @@ test("files tagged with a release are looked up by it, and a file that fits no t
   assert.equal(group.candidates[0]!.id, DELUXE);
   assert.match(group.reason, /tagged with this release\. 1 file could not be placed on a track/);
   assert.match(group.files[2]!.issue!, /No track of this release fits/);
+  // The release's tracks, each with the file on it; the third has none, and the stray file is on none.
+  const byId = new Map(group.files.map((file) => [file.id, file.source]));
+  assert.deepEqual(
+    group.tracks?.map((track) => [track.label, track.title, track.fileId && byId.get(track.fileId)]),
+    [
+      ["01", "Airbag", path.join("Album", "01.flac")],
+      ["02", "Paranoid Android", path.join("Album", "02.flac")],
+      ["03", "Polyethylene", null],
+    ],
+  );
   session.confirm(group.key);
   const preview = await session.preview();
   assert.deepEqual(preview.groups[0]!.left.map(slash), ["Album/99.flac"]);
@@ -223,6 +233,7 @@ test("a search can name the artist, and music and video files never share a grou
   assert.equal(query, 'release:"OK Computer" AND artist:"Radiohead"');
   assert.equal(album().query, "OK Computer");
   const film = session.state().groups.find((item) => item.kind !== "music")!;
+  assert.equal(film.tracks, undefined);
   await assert.rejects(session.moveFiles([album().files[0]!.id], film.key), /cannot share a group/);
   await assert.rejects(
     session.setEpisode(album().files[0]!.id, { season: 1, episode: 1, episodeEnd: null }),
