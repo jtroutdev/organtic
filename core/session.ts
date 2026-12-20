@@ -1248,6 +1248,7 @@ export class Session {
       removeEmpty,
       artwork,
       tags,
+      tagsOtherFormats,
     } = this.settings;
     const plan = await this.planner.createPlan(
       selections.map(({ file, media, sourceRoot }) => ({
@@ -1255,7 +1256,7 @@ export class Session {
         media,
         sourceRoot,
       })),
-      { templates, organize, subtitles, sidecars, nfo, removeEmpty, artwork, tags },
+      { templates, organize, subtitles, sidecars, nfo, removeEmpty, artwork, tags, tagsOtherFormats },
     );
     this.plan = { plan, fileIds: selections.map(({ file }) => file.id) };
 

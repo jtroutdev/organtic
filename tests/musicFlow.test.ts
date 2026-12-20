@@ -34,6 +34,38 @@ function flac(fields: Record<string, string | number>, padding = 0) {
   return Buffer.concat([Buffer.from("fLaC"), info, head, block, room, Buffer.alloc(32, 0xff)]);
 }
 
+// An Opus file as opusenc writes it: its head on one page, its comments with 512 bytes of padding on the
+// next, then audio; each page with its checksum.
+function opus(fields: Record<string, string | number>) {
+  const le32 = (value: number) => {
+    const bytes = Buffer.alloc(4);
+    bytes.writeUInt32LE(value);
+    return bytes;
+  };
+  const comments = Object.entries(fields).map(([key, value]) => Buffer.from(`${key}=${value}`, "utf8"));
+  const tags = Buffer.concat([
+    Buffer.from("OpusTags"),
+    le32(6),
+    Buffer.from("vendor"),
+    le32(comments.length),
+    ...comments.flatMap((comment) => [le32(comment.length), comment]),
+    Buffer.alloc(512),
+  ]);
+  const head = Buffer.concat([Buffer.from("OpusHead"), Buffer.from([1, 2, 0x38, 1]), le32(48000), Buffer.alloc(3)]);
+  const page = (packet: Buffer, sequence: number) => {
+    const laces = [...Array<number>(Math.floor(packet.length / 255)).fill(255), packet.length % 255];
+    const bytes = Buffer.concat([Buffer.from("OggS"), Buffer.from([0, sequence ? 0 : 2]), Buffer.alloc(8), le32(7), le32(sequence), Buffer.alloc(4), Buffer.from([laces.length, ...laces]), packet]);
+    let crc = 0;
+    for (const value of bytes) {
+      crc ^= value << 24;
+      for (let bit = 0; bit < 8; bit++) crc = crc & 0x80000000 ? (crc << 1) ^ 0x04c11db7 : crc << 1;
+    }
+    bytes.writeUInt32LE(crc >>> 0, 22);
+    return bytes;
+  };
+  return Buffer.concat([page(head, 0), page(tags, 1), page(Buffer.alloc(32, 0xff), 2)]);
+}
+
 const STANDARD = "11111111-1111-4111-8111-111111111111";
 const DELUXE = "22222222-2222-4222-8222-222222222222";
 const trackId = (n: number) => `33333333-3333-4333-8333-${String(n).padStart(12, "0")}`;
@@ -461,6 +493,31 @@ test("tags are off by default, and a track sharing its data through a hard link 
   assert.match(preview.groups[0]!.items.find((item) => item.kind === "tags")!.note!, /hard link/);
   await session.apply(preview.id);
   assert.deepEqual(await fs.readFile(path.join(dir, "seeding.flac")), roomy);
+});
+
+test("Ogg, Opus and M4A tags are written only with their own setting on", async (t) => {
+  const first = flac({ ...TAGS, TITLE: "Airbag", TRACKNUMBER: 1 }, 2048);
+  const second = opus({ ...TAGS, TITLE: "paranoid android", TRACKNUMBER: 2, R128_TRACK_GAIN: -512 });
+  const files = { "Downloads/Rip/01.flac": first, "Downloads/Rip/02.opus": second };
+  const off = await setup(t, files, { root: "Downloads", settings: { tags: true } });
+  off.session.confirm(off.album().key);
+  const plain = await off.session.preview();
+  assert.deepEqual([plain.counts.tags, plain.counts.untagged], [1, 1]);
+  assert.match(plain.groups[0]!.items.find((item) => item.kind === "tags" && item.note)!.note!, /turned off in Settings/);
+
+  const { dir, session, journals, album } = await setup(t, files, { root: "Downloads", settings: { tags: true, tagsOtherFormats: true } });
+  session.confirm(album().key);
+  const preview = await session.preview();
+  assert.deepEqual([preview.counts.tags, preview.counts.untagged], [2, 0]);
+  const result = await session.apply(preview.id);
+  assert.deepEqual(result.warnings, []);
+  const moved = path.join(dir, "Downloads", ALBUM_DIR, "02 - Paranoid Android.opus");
+  const written = await tagsAt(moved);
+  assert.deepEqual([written.title, written.track, written.trackTotal, written.releaseId], ["Paranoid Android", 2, 2, STANDARD]);
+  assert.equal((await fs.stat(moved)).size, second.length);
+  assert.ok((await fs.readFile(moved)).includes("R128_TRACK_GAIN=-512"));
+  await undoBatch(result.id, journals);
+  assert.deepEqual(await fs.readFile(path.join(dir, "Downloads/Rip/02.opus")), second);
 });
 
 test("tags changed after the preview are left alone and the batch goes on; tags changed after the batch stop undo", async (t) => {

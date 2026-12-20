@@ -27,6 +27,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   removeEmpty: true,
   artwork: false,
   tags: false,
+  tagsOtherFormats: false,
   language: "en-US",
   skipExtras: true,
   autoMatch: true,
@@ -57,6 +58,7 @@ export function mergeSettings(
       | "removeEmpty"
       | "artwork"
       | "tags"
+      | "tagsOtherFormats"
       | "skipExtras"
       | "autoMatch"
       | "animeTitles"
@@ -100,6 +102,7 @@ export function mergeSettings(
     removeEmpty: flag("removeEmpty"),
     artwork: flag("artwork"),
     tags: flag("tags"),
+    tagsOtherFormats: flag("tagsOtherFormats"),
     language:
       typeof raw.language === "string" &&
       /^[a-z]{2}(?:-[A-Z]{2})?$/.test(raw.language)

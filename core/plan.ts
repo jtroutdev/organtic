@@ -623,7 +623,7 @@ export async function createPlan(
           const edit =
             opened.links > 1
               ? ({ kind: "skip", reason: "linked" } as const)
-              : await planTagEdit(opened.source, albumTagsOf(media.release, media.track));
+              : await planTagEdit(opened.source, albumTagsOf(media.release, media.track), options.tagsOtherFormats);
           if (edit.kind === "edit") {
             tagOps.push({
               type: "tag",

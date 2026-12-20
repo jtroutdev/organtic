@@ -205,6 +205,8 @@ export interface PlanOptions {
   artwork?: boolean;
   /** Write each album track's tags into the file, in place, for FLAC and MP3. */
   tags?: boolean;
+  /** With `tags`, write Ogg Vorbis, Opus and M4A files' tags too. */
+  tagsOtherFormats?: boolean;
 }
 
 export interface MediaGroup {
@@ -532,6 +534,8 @@ export interface AppSettings {
   artwork: boolean;
   /** Write album tags into FLAC and MP3 files, in place. */
   tags: boolean;
+  /** With `tags`, write Ogg Vorbis, Opus and M4A files' tags too; off until asked for. */
+  tagsOtherFormats: boolean;
   /** Language for titles, e.g. "en-US". */
   language: string;
   /** Set samples, trailers and extras aside on import. */
