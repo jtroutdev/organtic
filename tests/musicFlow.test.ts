@@ -104,9 +104,12 @@ async function tree(dir: string): Promise<string[]> {
   const entries = await fs.readdir(dir, { recursive: true, withFileTypes: true });
   return entries
     .filter((entry) => entry.isFile() && !path.join(entry.parentPath, entry.name).includes(".journals"))
-    .map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)))
+    .map((entry) => slash(path.relative(dir, path.join(entry.parentPath, entry.name))))
     .sort();
 }
+
+/** A relative path written with forward slashes, as the tests write them on every system. */
+const slash = (relative: string) => relative.replaceAll(path.sep, "/");
 
 test("audio is taken only when asked for", async (t) => {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "organtic-music-")));
@@ -205,7 +208,7 @@ test("files tagged with a release are looked up by it, and a file that fits no t
   assert.match(group.files[2]!.issue!, /No track of this release fits/);
   session.confirm(group.key);
   const preview = await session.preview();
-  assert.deepEqual(preview.groups[0]!.left, ["Album/99.flac"]);
+  assert.deepEqual(preview.groups[0]!.left.map(slash), ["Album/99.flac"]);
 });
 
 test("a search can name the artist, and music and video files never share a group", async (t) => {
@@ -308,7 +311,7 @@ test("a cover is not fetched over one already there, nor for a release with none
   );
   session.confirm(album().key);
   const kept = await session.preview();
-  assert.deepEqual(kept.groups[0]!.items.filter((item) => item.kind === "artwork").map((item) => item.from), ["Rip/Folder.JPG"]);
+  assert.deepEqual(kept.groups[0]!.items.filter((item) => item.kind === "artwork").map((item) => slash(item.from ?? "")), ["Rip/Folder.JPG"]);
 
   const tagged = { ...TAGS, MUSICBRAINZ_ALBUMID: DELUXE };
   const deluxe = await setup(
