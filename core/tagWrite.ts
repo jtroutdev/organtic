@@ -1,5 +1,5 @@
 /**
- * Writing an album's tags into FLAC and MP3 files, in place. A file is never rewritten or
+ * Writing an album's tags into FLAC and MP3 files, and when asked Ogg Vorbis, Opus and M4A, in place. A file is never rewritten or
  * grown: the new tags go into the space its tags and padding already take, and a file without
  * that room is left as it is. The result is a list of byte ranges to overwrite, each with the
  * bytes it held, so applying writes only those bytes and undo puts them back.
@@ -53,10 +53,11 @@ export interface TagRange {
 }
 
 /** Why a file's tags are left as they are. */
-export type TagSkip = "format" | "room" | "form" | "damaged" | "large" | "linked";
+export type TagSkip = "format" | "setting" | "room" | "form" | "damaged" | "large" | "linked";
 
 export const TAG_SKIPS: Record<TagSkip, string> = {
-  format: "Tags are written to FLAC and MP3 files only.",
+  format: "Tags are not written to this kind of file.",
+  setting: "Writing tags into Ogg, Opus and M4A files is turned off in Settings.",
   room: "Its tags have no room to grow, and the file is not rewritten to make some.",
   form: "Its tags are in an older or unusual form that is not rewritten.",
   damaged: "Its tags could not be read in full, so they are left as they are.",
@@ -159,8 +160,8 @@ function vorbisFields(tags: AlbumTags): Map<string, string> {
   return fields;
 }
 
-/** A comment block's vendor and its fields as raw bytes; a skip if it does not parse exactly. */
-function parseVorbis(body: Uint8Array): { vendor: Uint8Array; fields: Uint8Array[] } {
+/** A comment block's vendor, its fields as raw bytes, and where they end. */
+function readVorbis(body: Uint8Array): { vendor: Uint8Array; fields: Uint8Array[]; end: number } {
   if (body.length < 8) skip("damaged");
   const vendorLength = le32(body, 0);
   let offset = 4 + vendorLength;
@@ -177,8 +178,14 @@ function parseVorbis(body: Uint8Array): { vendor: Uint8Array; fields: Uint8Array
     fields.push(body.subarray(offset, offset + length));
     offset += length;
   }
-  if (offset !== body.length) skip("form");
-  return { vendor, fields };
+  return { vendor, fields, end: offset };
+}
+
+/** A comment block that has to be exactly its fields; a skip if anything follows them. */
+function parseVorbis(body: Uint8Array): { vendor: Uint8Array; fields: Uint8Array[] } {
+  const parsed = readVorbis(body);
+  if (parsed.end !== body.length) skip("form");
+  return parsed;
 }
 
 /**
@@ -450,6 +457,317 @@ async function id3Edit(source: ByteSource, tags: AlbumTags): Promise<TagEdit> {
   return range ? { kind: "edit", ranges: [range] } : { kind: "unchanged" };
 }
 
+// ---- Ogg Vorbis and Opus ----
+
+const CRC = Uint32Array.from({ length: 256 }, (_, i) => {
+  let r = i << 24;
+  for (let bit = 0; bit < 8; bit++) r = r & 0x80000000 ? (r << 1) ^ 0x04c11db7 : r << 1;
+  return r >>> 0;
+});
+
+/** An Ogg page's checksum: over the whole page, its own four checksum bytes read as zeros. */
+function oggCrc(page: Uint8Array): number {
+  let crc = 0;
+  for (let i = 0; i < page.length; i++) {
+    const byte = i >= 22 && i < 26 ? 0 : page[i]!;
+    crc = ((crc << 8) ^ CRC[((crc >>> 24) ^ byte) & 255]!) >>> 0;
+  }
+  return crc;
+}
+
+interface Page {
+  at: number;
+  bytes: Uint8Array;
+}
+/** Part of a packet: where it lies in a page. */
+interface Piece {
+  page: Page;
+  at: number;
+  length: number;
+}
+
+/**
+ * A packet's length is told by its pages' segment tables, so the comment packet keeps its
+ * length: the new comments go in its own space, and what is left over is zeros after them,
+ * the padding taggers such as Picard leave there. Only the packet's bytes and its pages'
+ * checksums change; no page grows, moves or is renumbered.
+ */
+async function oggEdit(source: ByteSource, tags: AlbumTags): Promise<TagEdit> {
+  const packets: Piece[][] = [];
+  let current: Piece[] = [];
+  let serial: number | null = null;
+  let read = 0;
+  for (let offset = 0; packets.length < 2; ) {
+    const head = await take(source, offset, 27);
+    if (ascii(head, 0, 4) !== "OggS" || head[4] !== 0) skip("damaged");
+    const segments = head[26]!;
+    const table = await take(source, offset + 27, segments);
+    const length = 27 + segments + table.reduce((sum, lacing) => sum + lacing, 0);
+    read += length;
+    if (read > MAX) skip("large");
+    const page = { at: offset, bytes: await take(source, offset, length) };
+    if (serial === null) {
+      if (!(head[5]! & 2)) skip("damaged");
+      serial = le32(head, 14);
+    }
+    // Another stream's pages among the headers: a file of several streams is left alone.
+    else if (le32(head, 14) !== serial) skip("form");
+    if (le32(page.bytes, 22) !== oggCrc(page.bytes)) skip("damaged");
+    let at = 27 + segments;
+    for (const lacing of table) {
+      const previous = current.at(-1);
+      if (previous?.page === page && previous.at + previous.length === at) previous.length += lacing;
+      else if (lacing) current.push({ page, at, length: lacing });
+      at += lacing;
+      // A lacing value under 255 ends the packet.
+      if (lacing < 255) {
+        packets.push(current);
+        current = [];
+        if (packets.length === 2) break;
+      }
+    }
+    offset += length;
+  }
+  const bytesOf = (pieces: Piece[]) => concat(pieces.map(({ page, at, length }) => page.bytes.subarray(at, at + length)));
+  const [identification, comment] = [bytesOf(packets[0]!), bytesOf(packets[1]!)];
+  const vorbis = ascii(identification, 0, 7) === "\x01vorbis";
+  if (!vorbis && ascii(identification, 0, 8) !== "OpusHead") skip("format");
+  const magic = vorbis ? "\x03vorbis" : "OpusTags";
+  if (ascii(comment, 0, magic.length) !== magic) skip("damaged");
+  const body = comment.subarray(magic.length);
+  const parsed = readVorbis(body);
+  let rest = body.subarray(parsed.end);
+  if (vorbis) {
+    // A Vorbis comment packet ends with a framing bit; zeros after it are padding.
+    if (!rest.length || !(rest[0]! & 1)) skip("damaged");
+    rest = rest.subarray(1);
+    if (rest.some((byte) => byte !== 0)) skip("form");
+  }
+  // In Opus, data after the comments with its first bit set is to be kept, not written over.
+  else if (rest.length && rest[0]! & 1) skip("form");
+
+  const fresh = concat([
+    latin1Of(magic),
+    vorbisBody(parsed.vendor, mergeVorbis(parsed.fields, vorbisFields(tags))),
+    vorbis ? [1] : [],
+  ]);
+  if (equal(fresh, comment.subarray(0, fresh.length))) return { kind: "unchanged" };
+  if (fresh.length > comment.length) skip("room");
+  const after = new Uint8Array(comment.length);
+  after.set(fresh);
+
+  const pages = new Map<Page, Uint8Array>();
+  let from = 0;
+  for (const { page, at, length } of packets[1]!) {
+    const copy = pages.get(page) ?? Uint8Array.from(page.bytes);
+    copy.set(after.subarray(from, from + length), at);
+    from += length;
+    pages.set(page, copy);
+  }
+  const ranges: TagRange[] = [];
+  for (const [page, copy] of pages) {
+    copy.set(le32Bytes(oggCrc(copy)), 22);
+    const range = changed(page.at, page.bytes, copy);
+    if (range) ranges.push(range);
+  }
+  return ranges.length ? { kind: "edit", ranges } : { kind: "unchanged" };
+}
+
+// ---- MP4 item lists (M4A) ----
+
+interface Atom {
+  type: string;
+  at: number;
+  /** The header's length: 8, or 16 with a 64-bit size. */
+  head: number;
+  size: number;
+  /** Its size is given as "to the end of the file". */
+  open: boolean;
+}
+
+/** The boxes directly inside `start`..`end`, by their headers. */
+async function atoms(source: ByteSource, start: number, end: number): Promise<Atom[]> {
+  const out: Atom[] = [];
+  for (let offset = start; offset < end; ) {
+    if (out.length >= 4096 || offset + 8 > end) skip("damaged");
+    const bytes = await take(source, offset, Math.min(16, end - offset));
+    let size = be32(bytes, 0);
+    let head = 8;
+    if (size === 1) {
+      if (bytes.length < 16) skip("damaged");
+      size = be32(bytes, 8) * 2 ** 32 + be32(bytes, 12);
+      head = 16;
+    }
+    const open = size === 0;
+    if (open) size = end - offset;
+    if (size < head || offset + size > end) skip("damaged");
+    out.push({ type: ascii(bytes, 4, 4), at: offset, head, size, open });
+    offset += size;
+  }
+  return out;
+}
+
+/** The boxes inside part of a box already read, with no 64-bit or open sizes. */
+function boxesIn(bytes: Uint8Array, start: number, end: number) {
+  const out: { type: string; at: number; start: number; end: number }[] = [];
+  for (let at = start; at < end; ) {
+    if (at + 8 > end) skip("damaged");
+    const size = be32(bytes, at);
+    if (size === 0 || size === 1) skip("form");
+    if (size < 8 || at + size > end) skip("damaged");
+    out.push({ type: ascii(bytes, at + 4, 4), at, start: at + 8, end: at + size });
+    at += size;
+  }
+  return out;
+}
+
+const box = (type: string, ...parts: (Uint8Array | number[])[]) => {
+  const body = concat(parts);
+  return concat([be32Bytes(8 + body.length), latin1Of(type), body]);
+};
+/** A `data` box: its type code (1 for UTF-8 text, 0 for numbers in their own layout), a zero locale, the value. */
+const dataBox = (type: number, value: Uint8Array | number[]) => box("data", be32Bytes(type), [0, 0, 0, 0], value);
+const ITUNES = "com.apple.iTunes";
+const be16Bytes = (value: number) => [(Math.min(value, 0xffff) >> 8) & 255, Math.min(value, 0xffff) & 255];
+
+interface Item {
+  raw: Uint8Array;
+  /** Whether an item's `data` already says this. */
+  says(type: number, value: Uint8Array): boolean;
+}
+
+/** Our items, by the key of the item each replaces, in the order they are added. Picard's names. */
+function mp4Items(tags: AlbumTags): Map<string, Item> {
+  const text = (type: string, value: string): Item => ({
+    raw: box(type, dataBox(1, utf8Of(value))),
+    says: (code, bytes) => code === 1 && utf8.decode(bytes) === value,
+  });
+  const pair = (type: string, number: number, total: number, tail: number[]): Item => ({
+    raw: box(type, dataBox(0, [0, 0, ...be16Bytes(number), ...be16Bytes(total), ...tail])),
+    says: (code, bytes) =>
+      code === 0 && bytes.length >= 6 && ((bytes[2]! << 8) | bytes[3]!) === number && ((bytes[4]! << 8) | bytes[5]!) === total,
+  });
+  const free = (name: string, value: string): Item => ({
+    raw: box("----", box("mean", [0, 0, 0, 0], latin1Of(ITUNES)), box("name", [0, 0, 0, 0], utf8Of(name)), dataBox(1, utf8Of(value))),
+    says: (code, bytes) => code === 1 && utf8.decode(bytes) === value,
+  });
+  const items = new Map<string, Item>([
+    ["\u00a9nam", text("\u00a9nam", tags.title)],
+    ["\u00a9ART", text("\u00a9ART", tags.artist)],
+    ["aART", text("aART", tags.albumArtist)],
+    ["\u00a9alb", text("\u00a9alb", tags.album)],
+    ["trkn", pair("trkn", tags.track, tags.trackTotal, [0, 0])],
+    ["disk", pair("disk", tags.disc, tags.discTotal, [])],
+  ]);
+  if (tags.date) items.set("\u00a9day", text("\u00a9day", tags.date));
+  items.set("----:musicbrainz album id", free("MusicBrainz Album Id", tags.releaseId));
+  items.set("----:musicbrainz release track id", free("MusicBrainz Release Track Id", tags.releaseTrackId));
+  items.set("----:musicbrainz track id", free("MusicBrainz Track Id", tags.recordingId));
+  return items;
+}
+
+/** An item's key, so ours can replace it, and its `data` box. */
+function itemOf(list: Uint8Array, item: { type: string; start: number; end: number }) {
+  const inside = item.type === "covr" ? [] : boxesIn(list, item.start, item.end);
+  const data = inside.find((child) => child.type === "data" && child.end - child.start >= 8);
+  const value = data && { type: be32(list, data.start) & 0xffffff, bytes: list.subarray(data.start + 8, data.end) };
+  if (item.type !== "----") return { key: item.type, value };
+  const part = (type: string) => {
+    const found = inside.find((child) => child.type === type && child.end - child.start >= 4);
+    return found ? utf8.decode(list.subarray(found.start + 4, found.end)) : "";
+  };
+  return { key: part("mean") === ITUNES ? `----:${part("name").toLowerCase()}` : "----", value };
+}
+
+/**
+ * The item list is rebuilt with ours set, and takes its new length from a `free` box beside it,
+ * or beside the box it is the last of: iTunes and Picard leave one there. The boxes between
+ * change their sizes, nothing moves past the `free` box, and the audio's offsets stay true.
+ */
+async function mp4Edit(source: ByteSource, tags: AlbumTags): Promise<TagEdit> {
+  const top = await atoms(source, 0, source.size);
+  const moovs = top.filter((atom) => atom.type === "moov");
+  if (moovs.length !== 1) skip(moovs.length ? "form" : "damaged");
+  const moov = moovs[0]!;
+  const inside = (atom: Atom) => atoms(source, atom.at + atom.head, atom.at + atom.size);
+  const inMoov = await inside(moov);
+  const udta = inMoov.find((atom) => atom.type === "udta") ?? skip("room");
+  const inUdta = await inside(udta);
+  const meta = inUdta.find((atom) => atom.type === "meta") ?? skip("room");
+  // `meta` is a full box, with four bytes of version and flags first, except in older QuickTime files.
+  const peek = await take(source, meta.at + meta.head, 12);
+  const full = ascii(peek, 4, 4) !== "hdlr";
+  if (full && be32(peek, 0) !== 0) skip("form");
+  const inMeta = await atoms(source, meta.at + meta.head + (full ? 4 : 0), meta.at + meta.size);
+  const ilst = inMeta.find((atom) => atom.type === "ilst") ?? skip("room");
+  if ([moov, udta, meta, ilst].some((atom) => atom.open)) skip("form");
+
+  const list = await take(source, ilst.at, ilst.size);
+  const ours = mp4Items(tags);
+  const out: Uint8Array[] = [];
+  const done = new Set<string>();
+  for (const item of boxesIn(list, ilst.head, list.length)) {
+    const raw = list.subarray(item.at, item.end);
+    const { key, value } = itemOf(list, item);
+    const mine = ours.get(key);
+    if (!mine) {
+      out.push(raw);
+      continue;
+    }
+    if (done.has(key)) continue;
+    done.add(key);
+    out.push(value && mine.says(value.type, value.bytes) ? raw : mine.raw);
+  }
+  for (const [key, item] of ours) if (!done.has(key)) out.push(item.raw);
+  const fresh = box("ilst", ...out);
+  if (fresh.length === list.length && equal(fresh, list)) return { kind: "unchanged" };
+  const delta = fresh.length - ilst.size;
+
+  // Out from the item list: a `free` box right after it, or after the box it ends, and so on.
+  const levels: [Atom, Atom[]][] = [
+    [ilst, inMeta],
+    [meta, inUdta],
+    [udta, inMoov],
+    [moov, top],
+  ];
+  const grown: Atom[] = [];
+  let free: Atom | undefined;
+  for (const [i, [atom, siblings]] of levels.entries()) {
+    const next = siblings.find((sibling) => sibling.at === atom.at + atom.size);
+    if (next) {
+      if ((next.type === "free" || next.type === "skip") && next.head === 8 && !next.open) free = next;
+      break;
+    }
+    const parent = levels[i + 1]?.[0];
+    if (parent) grown.push(parent);
+  }
+  const padding = (type: string, size: number) => {
+    const bytes = new Uint8Array(size);
+    bytes.set([...be32Bytes(size), ...latin1Of(type)]);
+    return bytes;
+  };
+
+  const ranges: TagRange[] = [];
+  let after: Uint8Array;
+  if (delta === 0) after = fresh;
+  // Shorter by enough for a box header: a `free` box of its own takes up the rest.
+  else if (delta <= -8) after = concat([fresh, padding("free", -delta)]);
+  else if (free && (free.size === delta || free.size - delta >= 8)) {
+    after = concat([fresh, free.size === delta ? [] : padding(free.type, free.size - delta)]);
+    for (const atom of grown) {
+      const size = atom.size + delta;
+      const field = atom.head === 16 ? [...be32Bytes(Math.floor(size / 2 ** 32)), ...be32Bytes(size >>> 0)] : be32Bytes(size);
+      if (atom.head === 8 && size > 0xffffffff) skip("large");
+      const at = atom.at + (atom.head === 16 ? 8 : 0);
+      const range = changed(at, await take(source, at, field.length), Uint8Array.from(field));
+      if (range) ranges.push(range);
+    }
+  } else return skip("room");
+  const range = changed(ilst.at, await take(source, ilst.at, after.length), after);
+  if (range) ranges.push(range);
+  return ranges.length ? { kind: "edit", ranges } : { kind: "unchanged" };
+}
+
 // ----
 
 /** Bytes as the plan and its record keep them. btoa and atob exist in Node and the browser. */
@@ -462,16 +780,20 @@ export const fromBase64 = (text: string) => Uint8Array.from(atob(text), (c) => c
 
 /**
  * How to write an album's tags into a file in place: the byte ranges to overwrite, or that the
- * file already says this, or why it is left alone. Reads only the tag space; never throws.
+ * file already says this, or why it is left alone. Ogg Vorbis, Opus and M4A files are written
+ * only with `others`. Reads only the tag space; never throws.
  */
-export async function planTagEdit(source: ByteSource, tags: AlbumTags): Promise<TagEdit> {
+export async function planTagEdit(source: ByteSource, tags: AlbumTags, others = false): Promise<TagEdit> {
   try {
     const head = await source.read(0, 12);
     const id3 = head.length >= 10 && ascii(head, 0, 3) === "ID3";
     const skipped = id3 ? 10 + synchsafe(head, 6) + (head[5]! & 0x10 ? 10 : 0) : 0;
     const marker = id3 ? await source.read(skipped, 4) : head.subarray(0, 4);
     if (marker.length === 4 && ascii(marker, 0, 4) === "fLaC") return await flacEdit(source, skipped, tags);
-    if (ascii(head, 0, 4) === "OggS" || ascii(head, 4, 4) === "ftyp") return { kind: "skip", reason: "format" };
+    const ogg = ascii(head, 0, 4) === "OggS";
+    if ((ogg || ascii(head, 4, 4) === "ftyp") && !others) return { kind: "skip", reason: "setting" };
+    if (ogg) return await oggEdit(source, tags);
+    if (ascii(head, 4, 4) === "ftyp") return await mp4Edit(source, tags);
     if (id3) return await id3Edit(source, tags);
     // An MPEG audio frame with no ID3v2 tag in front: a tag would have to be inserted.
     if (head[0] === 0xff && (head[1]! & 0xe0) === 0xe0) return { kind: "skip", reason: "room" };

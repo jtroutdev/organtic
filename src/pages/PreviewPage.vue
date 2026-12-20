@@ -184,7 +184,7 @@ const WORDS: Record<BatchOption, [label: string, note: string]> = {
   nfo: ["Write NFO files", "Read by Kodi and Jellyfin, ignored by Plex"],
   removeEmpty: ["Remove empty folders", "Only folders left with nothing in them"],
   artwork: ["Download artwork", "Posters and backdrops in each title's folder, album covers beside their tracks; needs organising into folders"],
-  tags: ["Write album tags", "FLAC and MP3, in place; a file without room is left as it is"],
+  tags: ["Write album tags", "In place, in FLAC and MP3, and in Ogg, Opus and M4A if Settings allows; a file without room is left as it is"],
 };
 const menu = computed(() =>
   BATCH_OPTIONS.map((key) => ({

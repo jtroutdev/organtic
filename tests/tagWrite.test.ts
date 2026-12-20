@@ -264,11 +264,224 @@ test("MP3: no room, no tag, an older or unusual tag, and other formats are skipp
     [mp3(3, [], 512, 0x80), "form"],
     [mp3(4, [], 512, 0x40), "form"],
     [mp3(3, [frame(3, "TIT2", latin("x")), bytes("junk")], 512), "damaged"],
-    [bytes("OggS", filled(100, 0)), "format"],
-    [bytes([0, 0, 0, 20], "ftypM4A ", filled(100, 0)), "format"],
+    // Ogg and M4A are written only when Settings allows it.
+    [bytes("OggS", filled(100, 0)), "setting"],
+    [bytes([0, 0, 0, 20], "ftypM4A ", filled(100, 0)), "setting"],
     [bytes("RIFF", filled(100, 0)), "format"],
     [new Uint8Array(), "format"],
   ];
   for (const [file, reason] of cases)
     assert.deepEqual(await planTagEdit(bufferSource(file), PARANOID), { kind: "skip", reason }, reason);
+});
+
+// ---- Ogg Vorbis and Opus ----
+
+/** The Ogg checksum, worked bit by bit rather than from a table. */
+function oggChecksum(page: Uint8Array): number {
+  let crc = 0;
+  page.forEach((value, i) => {
+    crc ^= (i >= 22 && i < 26 ? 0 : value) << 24;
+    for (let bit = 0; bit < 8; bit++) crc = crc & 0x80000000 ? (crc << 1) ^ 0x04c11db7 : crc << 1;
+  });
+  return crc >>> 0;
+}
+
+/** An Ogg stream: each group of packets starts a page, and a page holds at most `perPage` segments. */
+function ogg(groups: Uint8Array[][], perPage = 255, serial = 0x1234): Uint8Array {
+  const pages: Uint8Array[] = [];
+  for (const packets of groups) {
+    const laces: [number, Uint8Array][] = [];
+    for (const packet of packets)
+      for (let at = 0; ; ) {
+        const length = Math.min(255, packet.length - at);
+        laces.push([length, packet.subarray(at, at + length)]);
+        at += length;
+        if (length < 255) break;
+      }
+    for (let i = 0; i < laces.length; i += perPage) {
+      const chunk = laces.slice(i, i + perPage);
+      const flags = (i > 0 && laces[i - 1]![0] === 255 ? 1 : 0) | (pages.length ? 0 : 2);
+      const page = bytes("OggS", [0, flags], filled(8, 0), le32(serial), le32(pages.length), filled(4, 0), [chunk.length], chunk.map(([length]) => length), ...chunk.map(([, data]) => data));
+      page.set(le32(oggChecksum(page)), 22);
+      pages.push(page);
+    }
+  }
+  return bytes(...pages);
+}
+
+/** Each page of an Ogg file, checked: its checksum, and that the pages run to the end. */
+function oggPages(file: Uint8Array): Uint8Array[] {
+  const pages: Uint8Array[] = [];
+  for (let at = 0; at < file.length; ) {
+    assert.equal(Buffer.from(file.subarray(at, at + 4)).toString("latin1"), "OggS");
+    const segments = file[at + 26]!;
+    const length = 27 + segments + file.subarray(at + 27, at + 27 + segments).reduce((sum, lacing) => sum + lacing, 0);
+    const page = file.subarray(at, at + length);
+    assert.equal(Buffer.from(page).readUInt32LE(22), oggChecksum(page), `page ${pages.length}'s checksum`);
+    pages.push(page);
+    at += length;
+  }
+  return pages;
+}
+
+const vorbisHead = bytes("\x01vorbis", le32(0), [2], le32(44100), filled(12, 0), [0xb8, 1]);
+const vorbisTags = (fields: string[], room: number) =>
+  bytes("\x03vorbis", vorbisComment(fields, "Xiph.Org libVorbis I 20200704"), [1], filled(room, 0));
+const vorbisSetup = bytes("\x05vorbis", filled(300, 0x33));
+const opusHead = bytes("OpusHead", [1, 2, 0x38, 0x01], le32(48000), [0, 0, 0]);
+const opusTags = (fields: string[], rest: number[]) => bytes("OpusTags", vorbisComment(fields, "libopus 1.5.2"), rest);
+const ART = `METADATA_BLOCK_PICTURE=${"A".repeat(700)}`;
+
+test("Ogg Vorbis: the comments are rewritten into the packet's padding, across pages, with the checksums", async () => {
+  // Two segments a page, so the comment packet runs over several pages and shares its last with the setup.
+  const file = ogg([[vorbisHead], [vorbisTags(["TITLE=Paranoid android", "ENCODER=oggenc", ART], 1024), vorbisSetup], [AUDIO]], 2);
+  assert.deepEqual(await planTagEdit(bufferSource(file), PARANOID), { kind: "skip", reason: "setting" });
+  const edit = await planTagEdit(bufferSource(file), PARANOID, true);
+  const tagged = applied(file, edit);
+  assert.equal(tagged.length, file.length);
+  const before = oggPages(file);
+  const after = oggPages(tagged);
+  assert.equal(after.length, before.length);
+  // The identification page and the audio are untouched; every other change is in the comment pages.
+  assert.deepEqual(after[0], before[0]);
+  assert.deepEqual(after.at(-1), before.at(-1));
+  endsWithAudio(tagged);
+  const read = await readTags(bufferSource(tagged));
+  assert.equal(read.title, "Paranoid Android");
+  assert.equal(read.albumArtist, "Radiohead");
+  assert.equal(read.album, "OK Computer");
+  assert.equal(read.releaseId, RELEASE.id);
+  assert.equal(read.trackTotal, 2);
+  // The packets, read past the page headers between them.
+  const packets = Buffer.concat(after.map((page) => page.subarray(27 + page[26]!))).toString("latin1");
+  assert.ok(packets.includes("ENCODER=oggenc") && packets.includes(ART), "the other fields are kept");
+  assert.ok(packets.includes("\x05vorbis" + "\x33".repeat(300)), "the setup packet is kept");
+  assert.deepEqual(undone(tagged, edit), file);
+  assert.deepEqual(await planTagEdit(bufferSource(tagged), PARANOID, true), { kind: "unchanged" });
+});
+
+test("Opus: the comments are rewritten into the padding after them", async () => {
+  const file = ogg([[opusHead], [opusTags(["title=Paranoid Android", "R128_TRACK_GAIN=-512"], filled(512, 0))], [AUDIO]]);
+  const edit = await planTagEdit(bufferSource(file), PARANOID, true);
+  const tagged = applied(file, edit);
+  oggPages(tagged);
+  const read = await readTags(bufferSource(tagged));
+  assert.equal(read.title, "Paranoid Android");
+  assert.equal(read.releaseId, RELEASE.id);
+  assert.ok(Buffer.from(tagged).toString("latin1").includes("R128_TRACK_GAIN=-512"));
+  assert.deepEqual(undone(tagged, edit), file);
+});
+
+test("Ogg: no room, data to keep, several streams, a bad checksum and another codec are skipped", async () => {
+  const several = bytes(ogg([[vorbisHead]]), ogg([[opusHead]], 255, 0x9999), ogg([[vorbisTags([], 2048), vorbisSetup]]));
+  const broken = ogg([[vorbisHead], [vorbisTags(["TITLE=x"], 2048), vorbisSetup]]);
+  broken[broken.length - 1]! ^= 1;
+  const cases: [Uint8Array, string][] = [
+    [ogg([[vorbisHead], [vorbisTags(["TITLE=x"], 0), vorbisSetup]]), "room"],
+    [ogg([[opusHead], [opusTags([], [1, ...filled(1024, 7)])]]), "form"],
+    [several, "form"],
+    [broken, "damaged"],
+    [ogg([[bytes("\x7fFLAC", filled(40, 0))], [bytes([4, 0, 0, 8], filled(8, 0))]]), "format"],
+  ];
+  for (const [file, reason] of cases)
+    assert.deepEqual(await planTagEdit(bufferSource(file), PARANOID, true), { kind: "skip", reason }, reason);
+});
+
+// ---- M4A ----
+
+const atom = (type: string, ...parts: (Uint8Array | number[] | string)[]) => {
+  const body = bytes(...parts);
+  return bytes(be32(8 + body.length), type, body);
+};
+const data = (type: number, value: Uint8Array | number[]) => atom("data", be32(type), [0, 0, 0, 0], value);
+const text = (type: string, value: string) => atom(type, data(1, utf8(value)));
+const freeform = (name: string, value: string) =>
+  atom("----", atom("mean", [0, 0, 0, 0], "com.apple.iTunes"), atom("name", [0, 0, 0, 0], name), data(1, utf8(value)));
+const hdlr = atom("hdlr", filled(8, 0), "mdirappl", filled(9, 0));
+const COVER = atom("covr", data(13, filled(500, 0xd8)));
+const MOOV_HEAD = bytes(atom("mvhd", [0, 0, 0, 0], filled(8, 0), be32(44100), be32(44100 * 200), filled(80, 0)), atom("trak", filled(200, 0x77)));
+const ilst = (...items: Uint8Array[]) => atom("ilst", ...items);
+
+/** An M4A file: ftyp, the given boxes, then the audio in `mdat`, last, so it ends the file. */
+const m4a = (...boxes: Uint8Array[]) => bytes(atom("ftyp", "M4A ", be32(0), "M4A mp42isom"), ...boxes, atom("mdat", AUDIO));
+const udta = (list: Uint8Array, ...after: Uint8Array[]) => atom("udta", atom("meta", [0, 0, 0, 0], hdlr, list, ...after));
+
+/** Every box of an MP4 file, by its path, checking each box's size adds up exactly within its parent. */
+function mp4Paths(file: Uint8Array, start = 0, end = file.length, path = ""): string[] {
+  const out: string[] = [];
+  const parents = new Set(["moov", "udta", "ilst"]);
+  for (let at = start; at < end; ) {
+    const size = Buffer.from(file).readUInt32BE(at);
+    const type = Buffer.from(file.subarray(at + 4, at + 8)).toString("latin1");
+    assert.ok(size >= 8 && at + size <= end, `${path}/${type} fits`);
+    out.push(`${path}/${type}`);
+    if (parents.has(type)) out.push(...mp4Paths(file, at + 8, at + size, `${path}/${type}`));
+    if (type === "meta") out.push(...mp4Paths(file, at + 12, at + size, `${path}/meta`));
+    at += size;
+  }
+  return out;
+}
+
+test("M4A: the item list grows into the free box beside it, other items kept, the audio untouched", async () => {
+  const items = [text("\u00a9nam", "Paranoid android"), COVER, freeform("iTunNORM", "000 111"), freeform("MusicBrainz Album Id", "old")];
+  const file = m4a(atom("moov", MOOV_HEAD, udta(ilst(...items), atom("free", filled(1024, 0)))));
+  assert.deepEqual(await planTagEdit(bufferSource(file), PARANOID), { kind: "skip", reason: "setting" });
+  const edit = await planTagEdit(bufferSource(file), PARANOID, true);
+  const tagged = applied(file, edit);
+  assert.equal(tagged.length, file.length);
+  endsWithAudio(tagged);
+  const paths = mp4Paths(tagged);
+  assert.deepEqual(
+    paths.filter((path) => path.startsWith("/moov/udta/meta/ilst/")).map((path) => path.slice(21)),
+    ["\u00a9nam", "covr", "----", "----", "\u00a9ART", "aART", "\u00a9alb", "trkn", "disk", "\u00a9day", "----", "----"],
+  );
+  assert.ok(paths.includes("/moov/udta/meta/free"));
+  const read = await readTags(bufferSource(tagged));
+  assert.equal(read.title, "Paranoid Android");
+  assert.equal(read.artist, "Radiohead");
+  assert.equal(read.albumArtist, "Radiohead");
+  assert.equal(read.track, 2);
+  assert.equal(read.trackTotal, 2);
+  assert.equal(read.discTotal, 1);
+  assert.equal(read.year, 1997);
+  assert.equal(read.releaseId, RELEASE.id);
+  const all = Buffer.from(tagged).toString("latin1");
+  assert.ok(all.includes(Buffer.from(COVER).toString("latin1")), "the cover is kept byte for byte");
+  assert.ok(all.includes("iTunNORM") && !all.includes("old"));
+  // The boxes around the list keep their sizes; only the list and its free box changed.
+  const moovSize = (bytes: Uint8Array) => Buffer.from(bytes).readUInt32BE(28);
+  assert.equal(moovSize(tagged), moovSize(file));
+  assert.deepEqual(undone(tagged, edit), file);
+  assert.deepEqual(await planTagEdit(bufferSource(tagged), PARANOID, true), { kind: "unchanged" });
+});
+
+test("M4A: a free box after the movie box takes the growth, the boxes between growing with it", async () => {
+  const file = m4a(atom("moov", MOOV_HEAD, udta(ilst(text("\u00a9too", "Lavf61")))), atom("free", filled(2048, 0)));
+  const edit = await planTagEdit(bufferSource(file), PARANOID, true);
+  const tagged = applied(file, edit);
+  endsWithAudio(tagged);
+  const paths = mp4Paths(tagged);
+  assert.ok(paths.includes("/moov/udta/meta/ilst/\u00a9too") && paths.includes("/free") && paths.includes("/mdat"));
+  assert.equal((await readTags(bufferSource(tagged))).title, "Paranoid Android");
+  assert.deepEqual(undone(tagged, edit), file);
+});
+
+test("M4A: a shorter list leaves a free box of its own; no room, no list or no movie box is skipped", async () => {
+  const long = m4a(atom("moov", MOOV_HEAD, udta(ilst(text("\u00a9nam", "x".repeat(600)), text("\u00a9cmt", "kept")))));
+  const tagged = applied(long, await planTagEdit(bufferSource(long), PARANOID, true));
+  const paths = mp4Paths(tagged);
+  assert.ok(paths.includes("/moov/udta/meta/free") && paths.includes("/moov/udta/meta/ilst/\u00a9cmt"));
+  assert.equal((await readTags(bufferSource(tagged))).title, "Paranoid Android");
+
+  const cases: [Uint8Array, string][] = [
+    // As ffmpeg writes it: the movie box last, nothing free beside the list.
+    [bytes(atom("ftyp", "M4A "), atom("free"), atom("mdat", AUDIO), atom("moov", MOOV_HEAD, udta(ilst(text("\u00a9too", "Lavf61"))))), "room"],
+    [m4a(atom("moov", MOOV_HEAD, udta(ilst()), atom("free", filled(4, 0)))), "room"],
+    [m4a(atom("moov", MOOV_HEAD)), "room"],
+    [m4a(), "damaged"],
+    [m4a(atom("moov", MOOV_HEAD), atom("moov", MOOV_HEAD)), "form"],
+    [m4a(atom("moov", MOOV_HEAD, udta(ilst(bytes(be32(1), "\u00a9nam"))))), "form"],
+  ];
+  for (const [file, reason] of cases)
+    assert.deepEqual(await planTagEdit(bufferSource(file), PARANOID, true), { kind: "skip", reason }, reason);
 });

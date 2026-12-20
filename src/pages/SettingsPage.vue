@@ -90,6 +90,7 @@ const toggles = [
   ["skipExtras", "Set samples, trailers and extras aside", "They stay listed under the queue and can be included by hand"],
   ["autoMatch", "Look up matches as soon as files are added", "Suggestions still wait for you to confirm them"],
   ...BATCH_OPTIONS.map((key) => [key, WORDS[key][0], WORDS[key][1]] as const),
+  ["tagsOtherFormats", "Write tags into Ogg, Opus and M4A files too", "Needs album tags on. Written in place in the same way, a file without room left as it is; off until asked for, since fewer real files of these kinds have been checked"],
 ] as const;
 
 // Templates are edited as a draft and saved together, so a half-typed one is never used.
@@ -477,7 +478,7 @@ const sections = computed<[string, string, string, string][]>(() => [
           :label="label"
           :note="note"
           :checked="store.settings[key]"
-          :disabled="store.busy"
+          :disabled="store.busy || (key === 'tagsOtherFormats' && !store.settings.tags)"
           @change="saveSettings({ [key]: $event })"
         />
       </template>
