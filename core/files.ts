@@ -5,8 +5,10 @@ import type { Stats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { VIDEO_EXTENSIONS } from "./media.ts";
+import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from "./media.ts";
+import { trackHints } from "./music.ts";
 import { parseMediaPath } from "./parse.ts";
+import { readTags } from "./tags.ts";
 import { ReplyTooLarge, streamBytesLimited } from "./http.ts";
 import { commonFolder, isInside } from "./paths.ts";
 import {
@@ -65,7 +67,59 @@ const same = (stat: PlanStat | null, expected: Fingerprint) =>
   stat.size === expected.size &&
   stat.mtimeMs === expected.mtimeMs;
 
-export async function scanPaths(paths: string[]): Promise<ScanResult> {
+const extensionOf = (file: string) => path.extname(file).slice(1).toLowerCase();
+const isAudio = (file: string) => AUDIO_EXTENSIONS.includes(extensionOf(file));
+
+/** The tags of one audio file, read through a handle that is closed again whatever happens. */
+async function tagsOf(file: string, size: number) {
+  const handle = await fs.open(file, "r");
+  try {
+    return await readTags({
+      size,
+      async read(offset, length) {
+        const buffer = new Uint8Array(length);
+        const { bytesRead } = await handle.read(buffer, 0, length, offset);
+        return buffer.subarray(0, bytesRead);
+      },
+    });
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * A scanned file as the queue holds it. An audio file is read for its tags, and its parsed
+ * name says only its kind and title; a video's name is parsed for title, year and numbers.
+ */
+async function mediaFile(canonical: string, root: string, size: number): Promise<MediaFile> {
+  const base = { id: randomUUID(), path: canonical, root, name: path.basename(canonical), size };
+  if (!isAudio(canonical)) return { ...base, parsed: parseMediaPath(canonical, root) };
+  const track = trackHints(canonical, root, await tagsOf(canonical, size));
+  return {
+    ...base,
+    track,
+    parsed: {
+      title: track.album ?? track.title,
+      year: track.year,
+      kind: "music",
+      season: null,
+      episode: null,
+      episodeEnd: null,
+      episodeTitle: null,
+      airDate: null,
+      releaseGroup: null,
+      skip: null,
+    },
+  };
+}
+
+/**
+ * Finds the video files under the given paths. With `audio`, audio files are taken too and
+ * read for their tags.
+ */
+export async function scanPaths(paths: string[], options: { audio?: boolean } = {}): Promise<ScanResult> {
+  const wanted = (file: string) =>
+    VIDEO_EXTENSIONS.includes(extensionOf(file)) || (options.audio === true && isAudio(file));
   const files: MediaFile[] = [],
     unread: ScanResult["unread"] = [];
   const visited = new Set<string>();
@@ -112,10 +166,7 @@ export async function scanPaths(paths: string[]): Promise<ScanResult> {
         if (!entry.startsWith("."))
           await visit(path.join(absolute, entry), root, canonical);
       }
-    } else if (
-      stat.isFile() &&
-      VIDEO_EXTENSIONS.includes(path.extname(absolute).slice(1).toLowerCase())
-    ) {
+    } else if (stat.isFile() && wanted(absolute)) {
       // The parent is canonical so alternate folder aliases cannot create duplicate operations.
       // The walk already knows it, except for a file chosen on its own.
       const parent =
@@ -124,14 +175,8 @@ export async function scanPaths(paths: string[]): Promise<ScanResult> {
       const canonical = path.join(parent, path.basename(absolute));
       if (found.has(canonical)) return;
       found.add(canonical);
-      files.push({
-        id: randomUUID(),
-        path: canonical,
-        root,
-        name: path.basename(canonical),
-        size: stat.size,
-        parsed: parseMediaPath(canonical, root),
-      });
+      const file = await reading(absolute, () => mediaFile(canonical, root, stat.size));
+      if (file) files.push(file);
     }
   }
   for (const input of paths) {
@@ -187,8 +232,9 @@ export async function scanSaved(entries: { path: string; root: string }[]): Prom
         miss("A link to another place; links are not followed");
         continue;
       }
-      if (!stat.isFile() || !VIDEO_EXTENSIONS.includes(path.extname(entry.path).slice(1).toLowerCase())) {
-        miss("It is no longer a video file");
+      // An audio file can only have been saved from an import that took audio.
+      if (!stat.isFile() || !(VIDEO_EXTENSIONS.includes(extensionOf(entry.path)) || isAudio(entry.path))) {
+        miss("It is no longer a video or audio file");
         continue;
       }
       const canonical = path.join(await fs.realpath(path.dirname(entry.path)), path.basename(entry.path));
@@ -198,14 +244,7 @@ export async function scanSaved(entries: { path: string; root: string }[]): Prom
       }
       if (seen.has(canonical)) continue;
       seen.add(canonical);
-      files.push({
-        id: randomUUID(),
-        path: canonical,
-        root,
-        name: path.basename(canonical),
-        size: stat.size,
-        parsed: parseMediaPath(canonical, root),
-      });
+      files.push(await mediaFile(canonical, root, stat.size));
     } catch (error) {
       miss(PLAIN[codeOf(error)] ?? messageOf(error));
     }
@@ -257,6 +296,27 @@ const EXTENSION_KINDS: Record<string, string> = {
   ".webp": "webp",
 };
 
+const MAX_REDIRECTS = 5;
+const ARCHIVE = /(^|\.)archive\.org$/;
+/**
+ * Where a redirect may be followed to, or nothing. Only the Cover Art Archive redirects: it keeps
+ * its images at the Internet Archive, so a download that began at coverartarchive.org may go on
+ * to archive.org and its own servers (ia800….us.archive.org), always over HTTPS. A plain-HTTP
+ * address there is asked for over HTTPS instead. Every other source's redirects are refused.
+ */
+export function followedRedirect(start: string, from: URL, location: string | null): URL | undefined {
+  if (!location || new URL(start).hostname !== "coverartarchive.org") return undefined;
+  let next: URL;
+  try {
+    next = new URL(location, from);
+  } catch {
+    return undefined;
+  }
+  if (!ARCHIVE.test(next.hostname) || next.username || next.password || next.port) return undefined;
+  if (next.protocol === "http:") next.protocol = "https:";
+  return next.protocol === "https:" ? next : undefined;
+}
+
 async function download(
   op: { url: string; target: string },
   fetcher: typeof fetch,
@@ -264,14 +324,25 @@ async function download(
   if (!isArtworkUrl(op.url))
     throw new Error("The image address is not from a known source.");
   let response: Response;
-  try {
-    response = await fetcher(op.url, {
-      headers: { Accept: "image/*", "User-Agent": "Organtic/0.1" },
-      signal: AbortSignal.timeout(30000),
-      redirect: "error",
-    });
-  } catch {
-    throw new Error("The image source could not be reached.");
+  let address = new URL(op.url);
+  const signal = AbortSignal.timeout(30000);
+  for (let hops = 0; ; hops++) {
+    try {
+      response = await fetcher(address.href, {
+        headers: { Accept: "image/*", "User-Agent": "Organtic/0.1 ( https://github.com/jtroutdev/organtic )" },
+        signal,
+        // Redirects are read here, never followed by fetch, so each one is checked first.
+        redirect: "manual",
+      });
+    } catch {
+      throw new Error("The image source could not be reached.");
+    }
+    if (response.status < 300 || response.status > 399) break;
+    await response.body?.cancel();
+    const next = followedRedirect(op.url, address, response.headers.get("location"));
+    if (!next) throw new Error("The image source sent it elsewhere, and only the Cover Art Archive's own redirects are followed.");
+    if (hops >= MAX_REDIRECTS) throw new Error("The image source redirected too many times.");
+    address = next;
   }
   if (!response.ok) {
     await response.body?.cancel();
@@ -299,7 +370,7 @@ async function download(
         throw new Error(`The source returned a ${kind.toUpperCase()} image for a ${path.extname(op.target)} file.`);
       checked = true;
     };
-    for await (const chunk of streamBytesLimited(response, new URL(op.url).hostname, ARTWORK_LIMIT)) {
+    for await (const chunk of streamBytesLimited(response, address.hostname, ARTWORK_LIMIT)) {
       if (got < HEAD) {
         head.set(chunk.subarray(0, HEAD - got), got);
         got += Math.min(chunk.length, HEAD - got);

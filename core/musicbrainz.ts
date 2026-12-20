@@ -45,7 +45,11 @@ interface MbRelease {
   "track-count"?: number;
   "artist-credit"?: ArtistCredit[];
   media?: MbMedium[];
+  "cover-art-archive"?: { front?: boolean };
 }
+
+/** The Cover Art Archive's 500-pixel front image, always a JPEG, which redirects to archive.org. */
+export const coverUrlOf = (id: string) => `https://coverartarchive.org/release/${id}/front-500`;
 
 const text = (value: unknown) => (typeof value === "string" ? value.trim().slice(0, 500) : "");
 const whole = (value: unknown, max: number) =>
@@ -199,6 +203,8 @@ export class MusicBrainzSource {
       trackCount: tracks.length,
       discCount: new Set(tracks.map((track) => track.disc)).size,
       tracks,
+      // Only a front image someone chose is fetched; asking for one that is not there would fail.
+      coverUrl: data["cover-art-archive"]?.front === true ? coverUrlOf(checked) : null,
     };
   }
 }

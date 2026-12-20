@@ -1,14 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
-  MUSIC_TEMPLATE,
-  assignTracks,
-  groupAlbums,
-  rankReleases,
-  renderTrack,
-  trackHints,
-  validateMusicTemplate,
-} from "../core/music.ts";
+import { assignTracks, groupAlbums, rankReleases, trackHints } from "../core/music.ts";
+import { MUSIC_TEMPLATE, renderTrack, validateMusicTemplate } from "../core/naming.ts";
 import type { Release, ReleaseCandidate, ReleaseTrack, TrackFile } from "../core/music.ts";
 
 const ROOT = "/music";

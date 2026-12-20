@@ -1,9 +1,12 @@
 <script setup lang="ts">
-defineProps<{ kind: "tv" | "movie" }>();
+import type { MediaKind } from "../../core/types.ts";
+
+defineProps<{ kind: MediaKind }>();
+const LABELS: Record<MediaKind, string> = { tv: "TV", movie: "FILM", music: "MUSIC" };
 </script>
 
 <template>
-  <span class="kind">{{ kind === "tv" ? "TV" : "FILM" }}</span>
+  <span class="kind">{{ LABELS[kind] }}</span>
 </template>
 
 <style scoped>

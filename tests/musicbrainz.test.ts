@@ -69,6 +69,7 @@ test("a release lookup gives every track of every medium, in order", async () =>
       title: "Album",
       date: "2004",
       "artist-credit": [{ name: "Artist" }],
+      "cover-art-archive": { front: true },
       media: [
         {
           position: 1,
@@ -95,7 +96,13 @@ test("a release lookup gives every track of every medium, in order", async () =>
       [2, 1, "Three", "Artist", null],
     ],
   );
+  assert.equal(found.coverUrl, `https://coverartarchive.org/release/${RELEASE}/front-500`);
   await assert.rejects(mb.release("../ws/2/artist"), /not a MusicBrainz release ID/);
+  // A release with no front image chosen has no cover to fetch.
+  const bare = source(async () =>
+    Response.json({ id: RELEASE, title: "Album", "cover-art-archive": { front: false }, media: [] }),
+  );
+  assert.equal((await bare.release(RELEASE)).coverUrl, null);
 });
 
 test("503 is waited out a few times, then reported as busy; other failures say what happened", async () => {

@@ -9,6 +9,7 @@ import type {
   Media,
   MediaKind,
   ProviderName,
+  VideoProvider,
   ResolveResult,
   SeasonListing,
 } from "./types.ts";
@@ -19,6 +20,8 @@ import { CatalogueClient, identifier, LIMITS } from "./catalogueClient.ts";
 import type { Fetcher } from "./catalogueClient.ts";
 import { normalizeTitle, titleSimilarity } from "./parse.ts";
 import { TvdbSource } from "./tvdb.ts";
+import { MusicBrainzSource } from "./musicbrainz.ts";
+import type { Release, ReleaseCandidate } from "./music.ts";
 import type { Limit } from "./throttle.ts";
 
 // Moved out of this file, and still named here because the rest of the app asks for them here.
@@ -51,7 +54,7 @@ const partsOf = (episodes: Episode[], first: number, ownIds = true): EpisodePart
 
 
 export interface SearchInput {
-  provider: ProviderName;
+  provider: VideoProvider;
   kind: MediaKind;
   query: string;
   year?: number | null;
@@ -147,6 +150,7 @@ interface EpisodeData {
 export class Providers {
   private client: CatalogueClient;
   private tvdb: TvdbSource;
+  private musicbrainz: MusicBrainzSource;
   private animeMap: AnimeMap | undefined;
 
   constructor({
@@ -166,6 +170,7 @@ export class Providers {
   } = {}) {
     this.client = new CatalogueClient({ fetcher, sleep, now, limits });
     this.tvdb = new TvdbSource(this.client);
+    this.musicbrainz = new MusicBrainzSource(this.client);
     this.animeMap = animeMap;
   }
   setToken(token: unknown) {
@@ -177,6 +182,17 @@ export class Providers {
   }
   get hasToken() {
     return this.client.hasToken;
+  }
+
+  // ---- MusicBrainz: albums ----
+
+  /** Releases that could be an album, in MusicBrainz's order of relevance. */
+  searchReleases(input: { album: string; artist?: string | null }): Promise<ReleaseCandidate[]> {
+    return this.musicbrainz.search(input);
+  }
+  /** One release with its track list. */
+  release(id: string): Promise<Release> {
+    return this.musicbrainz.release(id);
   }
 
   // ---- TVDB: used only for details of episodes already numbered as TVDB lists them ----
@@ -202,7 +218,7 @@ export class Providers {
   }
   /** Asks one source, through the shared client. */
   async request<T>(
-    provider: ProviderName,
+    provider: VideoProvider,
     route: string,
     params: Record<string, string | number | boolean | null | undefined> = {},
   ): Promise<T> {
@@ -310,7 +326,7 @@ export class Providers {
     found: Candidate[];
     failed: { provider: ProviderName; message: string }[];
   }> {
-    const ask = async (sources: ProviderName[]) => {
+    const ask = async (sources: VideoProvider[]) => {
       const settled = await Promise.allSettled(
         sources.map(async (provider) => {
           const found = await this.search({ ...input, provider });
@@ -340,7 +356,7 @@ export class Providers {
       };
     };
     const tvmaze = input.kind === "tv";
-    const kitsu: ProviderName[] = anime ? ["kitsu"] : [];
+    const kitsu: VideoProvider[] = anime ? ["kitsu"] : [];
     if (!this.client.hasToken || !enough)
       return ask([...(this.client.hasToken ? (["tmdb"] as const) : []), ...(tvmaze ? (["tvmaze"] as const) : []), ...kitsu]);
     const cancelled = this.client.signal;
@@ -542,7 +558,7 @@ export class Providers {
     mapped?: true;
   }> {
     const found: AnimeMapping =
-      (await this.animeMap?.lookup(candidate.id).catch(() => null)) ?? {};
+      (await this.animeMap?.lookup(Number(candidate.id)).catch(() => null)) ?? {};
     const placed = {
       ...candidate,
       tmdbId: found.tmdbId,
@@ -600,7 +616,7 @@ export class Providers {
     language: string,
   ): Promise<Media> {
     try {
-      const first = await this.animeMap?.firstEntry(entry.id, catalogue);
+      const first = await this.animeMap?.firstEntry(Number(entry.id), catalogue);
       if (!first || first === entry.id) return entry;
       const data = await this.request<{ data?: KitsuAnime }>(
         "kitsu",
@@ -1124,7 +1140,7 @@ export class Providers {
       const media =
         candidate.provider === "kitsu"
           ? await this.animeMap
-              ?.lookup(candidate.id)
+              ?.lookup(Number(candidate.id))
               .then((found) => ({
                 ...candidate,
                 tmdbId: found?.tmdbId,

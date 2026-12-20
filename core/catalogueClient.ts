@@ -1,7 +1,7 @@
 import { readJsonLimited, ReplyTooLarge } from "./http.ts";
 import { Throttle } from "./throttle.ts";
 import type { Limit } from "./throttle.ts";
-import type { ProviderName } from "./types.ts";
+import type { VideoProvider } from "./types.ts";
 
 export type Fetcher = (url: URL, init: RequestInit) => Promise<Response>;
 type Params = Record<string, string | number | boolean | null | undefined>;
@@ -134,7 +134,7 @@ export class CatalogueClient {
   }
 
   async request<T>(
-    provider: ProviderName,
+    provider: VideoProvider,
     route: string,
     params: Params = {},
   ): Promise<T> {
@@ -172,7 +172,7 @@ export class CatalogueClient {
   }
 
   /** Asks a source once it is this request's turn, waiting out a 429 a few times. */
-  private async fetchJson(provider: ProviderName, url: URL): Promise<unknown> {
+  private async fetchJson(provider: VideoProvider, url: URL): Promise<unknown> {
     const signal = this.controller.signal;
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
       let response: Response;

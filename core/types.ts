@@ -1,5 +1,9 @@
-export type MediaKind = "movie" | "tv";
-export type ProviderName = "tmdb" | "tvmaze" | "kitsu";
+import type { Release, ReleaseTrack, TrackHints } from "./music.ts";
+
+export type MediaKind = "movie" | "tv" | "music";
+export type ProviderName = "tmdb" | "tvmaze" | "kitsu" | "musicbrainz";
+/** The film and TV sources, asked through the shared client's JSON requests. */
+export type VideoProvider = Exclude<ProviderName, "musicbrainz">;
 
 export type SkipReason = "sample" | "trailer" | "extra";
 
@@ -29,12 +33,26 @@ export interface MediaFile {
   name: string;
   size: number;
   parsed: ParsedName;
+  /** For an audio file: what its tags and path say about the track. */
+  track?: TrackHints;
+}
+
+/** What a music match adds: the release's artist and how it was issued. */
+export interface AlbumInfo {
+  artist: string;
+  /** "CD", "2×CD", "Digital Media". */
+  format: string;
+  country: string | null;
+  trackCount: number;
+  disambiguation: string;
+  date: string | null;
 }
 
 export interface Candidate {
   provider: ProviderName;
   kind: MediaKind;
-  id: number;
+  /** A whole positive number for film and TV sources; a MusicBrainz UUID for music. */
+  id: number | string;
   title: string;
   year: number | null;
   overview: string;
@@ -52,6 +70,8 @@ export interface Candidate {
   backdropUrl?: string;
   /** A small poster, when the provider has one whose address cannot be worked out from `posterUrl`. */
   posterThumbUrl?: string;
+  /** Set on a music match. */
+  album?: AlbumInfo;
 }
 
 /** What a provider returns for one season. */
@@ -72,6 +92,9 @@ export interface Media extends Candidate {
   seasonPosterUrl?: string;
   /** Each episode of a file that holds more than one, in order, for its NFO. */
   parts?: EpisodePart[];
+  /** A music file's release and the track of it the file is. */
+  release?: Release;
+  track?: ReleaseTrack;
 }
 
 /** One episode of a multi-episode file. */
@@ -150,6 +173,8 @@ export interface NamingTemplates {
    * Without one, such an episode is named by `episode` like any other.
    */
   dated?: string;
+  /** A music track. Without one, `MUSIC_TEMPLATE`. */
+  music?: string;
 }
 
 export interface PlanOptions {
@@ -323,7 +348,7 @@ export interface QueueFile {
   source: string;
   /** Where the file is on disk. */
   path: string;
-  /** "S01E02-E03", "#12 → S01E12" for absolute numbers, or "film". */
+  /** "S01E02-E03", "#12 → S01E12" for absolute numbers, "film", or a track's "03" or "2-03". */
   label: string;
   /** New path relative to the destination, when one can be worked out. */
   target: string | null;
@@ -405,7 +430,7 @@ export interface QueueUpdate {
 
 export interface PreviewItem {
   fileId: string;
-  kind: "video" | "subtitle" | "metadata" | "artwork";
+  kind: "video" | "audio" | "subtitle" | "metadata" | "artwork";
   /** New path relative to its group's destination. */
   to: string;
   from: string | null;
@@ -443,6 +468,7 @@ export interface PreviewState {
   renamedFolders: { from: string; to: string }[];
   counts: {
     videos: number;
+    audio: number;
     subtitles: number;
     metadata: number;
     artwork: number;
