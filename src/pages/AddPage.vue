@@ -49,7 +49,7 @@ async function add(action: () => Promise<unknown>) {
     <DropZone>
       <h2>Drop a folder or files here</h2>
       <p class="muted">
-        Video files are grouped by show or film and matched for you to confirm.
+        Video and music files are grouped by show, film or album and matched for you to confirm.
       </p>
       <div class="row">
         <ActionButton variant="primary" :disabled="store.busy" @click="add(api.addFolder)">

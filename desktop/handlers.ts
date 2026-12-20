@@ -6,7 +6,7 @@ import type {
   OpenDialogOptions,
   OpenDialogReturnValue,
 } from "electron";
-import { VIDEO_EXTENSIONS } from "../core/media.ts";
+import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from "../core/media.ts";
 import { sourcePage } from "../core/providers.ts";
 import {
   scanPaths,
@@ -38,6 +38,8 @@ export const REFERENCES: Record<string, string> = {
   tvdb: "https://thetvdb.com/api-information",
   tvdbHome: "https://thetvdb.com",
   kitsu: "https://kitsu.app",
+  musicbrainz: "https://musicbrainz.org",
+  coverArt: "https://coverartarchive.org",
 };
 
 /** Where a request came from, as Electron gives it to a handler. */
@@ -175,11 +177,19 @@ export async function registerHandlers(options: HandlerOptions): Promise<void> {
       title: folder ? "Add a media folder" : "Add media files",
       defaultPath: lastFolder,
       properties: folder ? ["openDirectory"] : ["openFile", "multiSelections"],
-      ...(folder ? {} : { filters: [{ name: "Video", extensions: VIDEO_EXTENSIONS }] }),
+      ...(folder
+        ? {}
+        : {
+            filters: [
+              { name: "Video and music", extensions: [...VIDEO_EXTENSIONS, ...AUDIO_EXTENSIONS] },
+              { name: "Video", extensions: VIDEO_EXTENSIONS },
+              { name: "Music", extensions: AUDIO_EXTENSIONS },
+            ],
+          }),
     });
     if (result.canceled) return;
     if (result.filePaths[0]) await remember(result.filePaths[0]);
-    await session.addFiles(await scanPaths(result.filePaths));
+    await session.addFiles(await scanPaths(result.filePaths, { audio: true }));
   }
 
   register("load", async () => {
@@ -234,7 +244,7 @@ export async function registerHandlers(options: HandlerOptions): Promise<void> {
       paths.some((item) => typeof item !== "string" || !path.isAbsolute(item))
     )
       throw new Error("Those files could not be added.");
-    await session.addFiles(await scanPaths(paths));
+    await session.addFiles(await scanPaths(paths, { audio: true }));
   });
   register("search", (key, request) => session.search(text(key, "group"), request));
   register("choose", (key, index) => session.choose(text(key, "group"), index));

@@ -31,7 +31,13 @@ const facts = computed<[string, string | number | null | undefined][]>(() => {
   const rows: [string, string | number | null | undefined][] = [
     ["Source", source],
     ["Type", item.kind === "tv" ? "TV show" : item.kind === "music" ? "Album" : "Film"],
+    ["Artist", item.album?.artist],
     ["Year", item.year ?? "Unknown"],
+    ["Released", item.album?.date],
+    ["Country", item.album?.country],
+    ["Format", item.album?.format],
+    ["Tracks", item.album?.trackCount],
+    ["Edition", item.album?.disambiguation],
     ["Fit", item.fit],
     ["Language", item.language],
     [`${source} ID`, item.id],
@@ -67,7 +73,7 @@ defineExpose({ open });
             {{ detail.title }}
             <span class="muted">({{ detail.year ?? "year unknown" }})</span>
           </h2>
-          <p>{{ detail.overview || "No description available." }}</p>
+          <p v-if="!detail.album">{{ detail.overview || "No description available." }}</p>
         </div>
       </div>
       <dl>

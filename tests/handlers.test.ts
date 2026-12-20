@@ -184,6 +184,11 @@ test("dropped paths must be a short list of absolute paths", async (t) => {
   await fs.writeFile(path.join(userData, "Arrival.2016.mkv"), "");
   await call("addPaths", [path.join(userData, "Arrival.2016.mkv")]);
   assert.equal(session.state().groups.length, 1);
+  // Music is taken from what is dropped as well as video.
+  await fs.mkdir(path.join(userData, "Some Album"));
+  await fs.writeFile(path.join(userData, "Some Album", "01 - Intro.flac"), "");
+  await call("addPaths", [path.join(userData, "Some Album")]);
+  assert.deepEqual(session.state().groups.map((group) => group.kind).sort(), ["movie", "music"]);
 });
 
 test("load says a settings notice once, and the version", async (t) => {
@@ -271,6 +276,8 @@ test("a picked folder is added and remembered for the next picker", async (t) =>
   await call("addFiles");
   assert.equal(pickers.at(-1)!.defaultPath, userData);
   assert.deepEqual(pickers.at(-1)!.properties, ["openFile", "multiSelections"]);
+  assert.deepEqual(pickers.at(-1)!.filters?.map((filter) => filter.name), ["Video and music", "Video", "Music"]);
+  assert.ok(pickers.at(-1)!.filters?.[0]?.extensions.includes("flac"));
 });
 
 test("apply needs the preview it was shown and asks nothing more, and removing a batch asks first", async (t) => {

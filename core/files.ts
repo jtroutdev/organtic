@@ -6,7 +6,7 @@ import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from "./media.ts";
-import { trackHints } from "./music.ts";
+import { musicParsed, trackHints } from "./music.ts";
 import { parseMediaPath } from "./parse.ts";
 import { readTags } from "./tags.ts";
 import { ReplyTooLarge, streamBytesLimited } from "./http.ts";
@@ -95,22 +95,7 @@ async function mediaFile(canonical: string, root: string, size: number): Promise
   const base = { id: randomUUID(), path: canonical, root, name: path.basename(canonical), size };
   if (!isAudio(canonical)) return { ...base, parsed: parseMediaPath(canonical, root) };
   const track = trackHints(canonical, root, await tagsOf(canonical, size));
-  return {
-    ...base,
-    track,
-    parsed: {
-      title: track.album ?? track.title,
-      year: track.year,
-      kind: "music",
-      season: null,
-      episode: null,
-      episodeEnd: null,
-      episodeTitle: null,
-      airDate: null,
-      releaseGroup: null,
-      skip: null,
-    },
-  };
+  return { ...base, track, parsed: musicParsed(track) };
 }
 
 /**

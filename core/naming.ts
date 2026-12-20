@@ -12,12 +12,20 @@ import type { MediaKind, MediaLike, NamingTemplates } from "./types.ts";
  *
  * `{idsource}` and `{id}` give the best ID the match has: TMDB, then TVDB, then IMDb.
  */
+/**
+ * The layout Navidrome, Plex and Jellyfin all read: an artist folder, an album folder, and the
+ * track number in front of the title. `{disc}` is filled only on an album of more than one
+ * disc, so "1-03 - Title" there and "03 - Title" on a single disc.
+ */
+export const MUSIC_TEMPLATE = "{albumartist}/{album} ({year})/{disc}-{track:00} - {title}";
+
 export const PLEX_TEMPLATES: NamingTemplates = {
   movie: "{title} ({year})/{title} ({year})",
   episode:
     "{title} ({year})/Season {season:00}/{title} ({year}) - S{season:00}E{episode:00} - {episodeTitle}",
   // Plex's form for a show named by date, which it places by the date alone (see nameOf).
   dated: "{title} ({year})/{title} ({year}) - {airdate} - {episodeTitle}",
+  music: MUSIC_TEMPLATE,
 };
 
 /**
@@ -28,6 +36,7 @@ export const JELLYFIN_TEMPLATES: NamingTemplates = {
   movie: "{title} ({year}) [{idsource}id-{id}]/{title} ({year}) [{idsource}id-{id}]",
   episode:
     "{title} ({year}) [{idsource}id-{id}]/Season {season:00}/{title} S{season:00}E{episode:00} {episodeTitle}",
+  music: MUSIC_TEMPLATE,
 };
 
 export const PRESETS = { plex: PLEX_TEMPLATES, jellyfin: JELLYFIN_TEMPLATES };
@@ -233,13 +242,6 @@ export const MUSIC_PLACEHOLDERS = [
   "title",
 ] as const;
 type MusicPlaceholder = (typeof MUSIC_PLACEHOLDERS)[number];
-
-/**
- * The layout Navidrome, Plex and Jellyfin all read: an artist folder, an album folder, and the
- * track number in front of the title. `{disc}` is filled only on an album of more than one
- * disc, so "1-03 - Title" there and "03 - Title" on a single disc.
- */
-export const MUSIC_TEMPLATE = "{albumartist}/{album} ({year})/{disc}-{track:00} - {title}";
 
 /** Problems that would make a music template unsafe or ambiguous; empty when it is usable. */
 export function validateMusicTemplate(template: string): string[] {

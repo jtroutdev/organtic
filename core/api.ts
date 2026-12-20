@@ -13,7 +13,16 @@ import type {
 } from "./types.ts";
 import type { RestoreReport, SavedQueueSummary } from "./savedQueue.ts";
 
-export type ReferenceKey = "tmdb" | "token" | "tvmaze" | "license" | "tvdb" | "tvdbHome" | "kitsu";
+export type ReferenceKey =
+  | "tmdb"
+  | "token"
+  | "tvmaze"
+  | "license"
+  | "tvdb"
+  | "tvdbHome"
+  | "kitsu"
+  | "musicbrainz"
+  | "coverArt";
 
 /**
  * Everything the interface can ask of the app. The desktop build implements it over IPC;

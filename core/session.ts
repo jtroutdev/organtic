@@ -24,6 +24,7 @@ import type {
   QueueCandidate,
   QueueFile,
   QueueGroup,
+  QueueTrack,
   QueueState,
   QueueUpdate,
   ResolveResult,
@@ -82,6 +83,8 @@ interface Group {
   artist?: string | null;
   /** The MusicBrainz release an album's files were already tagged with, when they agree. */
   releaseId?: string | null;
+  /** The release an album's files were last placed on, kept even when none of them fit it. */
+  release?: Release | null;
 }
 
 /** One batch of queued lookups; cancelling replaces it so late finishers are not counted. */
@@ -350,7 +353,24 @@ export class Session {
       ),
       destination: this.destinationOf(group),
       destinationChanged: group.destination !== undefined,
+      ...(group.kind === "music" && group.release ? { tracks: this.tracksOf(group, group.release) } : {}),
     };
+  }
+
+  /** The release's tracks in order, each with the file placed on it, if any. */
+  private tracksOf(group: Group, release: Release): QueueTrack[] {
+    const placed = new Map<string, string>();
+    for (const id of group.fileIds) {
+      const track = this.mediaOf(group, id)?.track;
+      if (track) placed.set(track.id, id);
+    }
+    const discs = release.discCount > 1;
+    return release.tracks.map((track) => ({
+      label: `${discs ? `${track.disc}-` : ""}${two(track.position)}`,
+      title: track.title,
+      lengthMs: track.lengthMs,
+      fileId: placed.get(track.id) ?? null,
+    }));
   }
 
   /**
@@ -751,6 +771,7 @@ export class Session {
   private unmatched(group: Group, reason: string) {
     group.status = "unmatched";
     group.chosen = null;
+    group.release = null;
     group.orderings = [];
     group.ordering = null;
     group.results.clear();
@@ -943,6 +964,7 @@ export class Session {
     }
     if (lookup !== group.lookup || !this.groups.has(group.key)) return;
     group.results = results;
+    group.release = release;
     group.status = status;
     const problems = [...results.values()].filter((result) => "error" in result).length;
     const missing = release ? release.trackCount - (files.length - problems) : 0;

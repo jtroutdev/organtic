@@ -177,7 +177,7 @@ const WORDS: Record<BatchOption, [label: string, note: string]> = {
   sidecars: ["Move NFO and artwork", "Those named after a video, or describing its folder"],
   nfo: ["Write NFO files", "Read by Kodi and Jellyfin, ignored by Plex"],
   removeEmpty: ["Remove empty folders", "Only folders left with nothing in them"],
-  artwork: ["Download artwork", "Posters and backdrops, saved in each title's folder; needs organising into folders"],
+  artwork: ["Download artwork", "Posters and backdrops in each title's folder, album covers beside their tracks; needs organising into folders"],
 };
 const menu = computed(() =>
   BATCH_OPTIONS.map((key) => ({
@@ -192,8 +192,10 @@ const stats = computed(() => {
   const counts = preview.value!.counts;
   const one = (count: number, single: string, many: string) => (count === 1 ? single : many);
   const all: [number, string, boolean?][] = [
-    [counts.videos, `${one(counts.videos, "video", "videos")} moved`, true],
-    [counts.subtitles, "subtitles", true],
+    // A batch of only music says nothing of videos, and one of only video nothing of tracks.
+    [counts.videos, `${one(counts.videos, "video", "videos")} moved`, !counts.audio],
+    [counts.audio, `${one(counts.audio, "track", "tracks")} moved`],
+    [counts.subtitles, "subtitles", !counts.audio || !!counts.videos],
     [counts.folders, "folders created", true],
     [counts.renamed, `${one(counts.renamed, "folder", "folders")} renamed`],
     [counts.removed, `empty ${one(counts.removed, "folder", "folders")} removed`],

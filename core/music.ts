@@ -6,6 +6,7 @@
  */
 import { normalizeTitle, titleSimilarity } from "./parse.ts";
 import type { AudioTags } from "./tags.ts";
+import type { ParsedName } from "./types.ts";
 
 /** What one audio file says about itself: its tags first, then its folders and name. */
 export interface TrackHints {
@@ -141,6 +142,22 @@ function fileNameHints(stem: string, artists: (string | null | undefined)[]) {
   const known = artists.filter(Boolean).map((artist) => normalizeTitle(artist!));
   if (split && known.includes(normalizeTitle(split[1]!))) title = split[2]!;
   return { disc, track: track && track <= 999 ? track : undefined, title: title.trim() };
+}
+
+/** An audio file as the queue reads any file's name: its album and year, of the music kind. */
+export function musicParsed(track: TrackHints): ParsedName {
+  return {
+    title: track.album ?? track.title,
+    year: track.year,
+    kind: "music",
+    season: null,
+    episode: null,
+    episodeEnd: null,
+    episodeTitle: null,
+    airDate: null,
+    releaseGroup: null,
+    skip: null,
+  };
 }
 
 /**

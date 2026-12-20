@@ -362,6 +362,22 @@ const files = computed(() => {
     (a, b) => (order.down ? -1 : 1) * (compare(a, b) || names.compare(a.source, b.source)),
   );
 });
+// An album's files can be listed against its release instead: each track with the file placed on
+// it, then any file that is on none. The choice holds from album to album.
+const view = ref<"files" | "tracks">("files");
+const tracks = computed(() => (view.value === "tracks" ? (group.value?.tracks ?? null) : null));
+const fileById = computed(() => new Map(group.value?.files.map((file) => [file.id, file])));
+const offTracks = computed(() => {
+  const placed = new Set(tracks.value?.map((track) => track.fileId));
+  return tracks.value ? (group.value?.files.filter((file) => !placed.has(file.id)) ?? []) : [];
+});
+const missing = computed(() => group.value?.tracks?.filter((track) => !track.fileId).length ?? 0);
+/** A length as a player shows it: 4:44, or 1:02:10 past an hour. */
+function duration(ms: number) {
+  const seconds = Math.round(ms / 1000);
+  const [h, m, s] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+  return `${h ? `${h}:${String(m).padStart(2, "0")}` : m}:${String(s).padStart(2, "0")}`;
+}
 // Problems are walked like search results: one at a time, back and forth, each opening its form
 // where it sits in the list.
 const problemFiles = computed(() => files.value.filter(isProblem));
@@ -585,7 +601,9 @@ async function search() {
                 :status="STATUS[group.status][1]"
               >
                 {{ match?.title ?? (group.parsedTitle || "Unnamed") }}
-                <span v-if="match" class="muted">({{ match.year ?? "year unknown" }})</span>
+                <span v-if="match" class="muted">{{
+                  `${match.album ? `by ${match.album.artist} ` : ""}(${match.year ?? "year unknown"})`
+                }}</span>
               </GroupHeading>
               <form
                 v-if="merging"
@@ -640,17 +658,19 @@ async function search() {
                   <TextInput
                     id="search-title"
                     v-model="query"
+                    v-tip="group.kind === 'music' ? 'An album, or Artist - Album to search for the artist too' : undefined"
                     class="search"
-                    aria-label="Search title"
+                    :aria-label="group.kind === 'music' ? 'Search album' : 'Search title'"
                     aria-required="true"
                     :invalid="searchEmpty"
                     aria-describedby="search-error"
                     maxlength="200"
                   />
-                  <SegmentedSet v-model="kind" label="Type" :options="kinds" />
+                  <!-- Albums have one source and one kind, so there is nothing to choose. -->
+                  <SegmentedSet v-if="group.kind !== 'music'" v-model="kind" label="Type" :options="kinds" />
                   <ActionButton type="submit" :disabled="busy">Search</ActionButton>
                   <IssueText v-if="searchEmpty" id="search-error" bad role="alert"
-                    >Enter a title to search for.</IssueText
+                    >Enter {{ group.kind === "music" ? "an album" : "a title" }} to search for.</IssueText
                   >
                 </form>
               <div
@@ -740,7 +760,30 @@ async function search() {
             </div>
             <div class="files scroll">
               <FileRow heading>
-                <span class="pick label">
+                <span v-if="group.tracks" class="pick label">
+                  <TickBox
+                    v-if="!tracks && canMove && group.files.length > 1"
+                    aria-label="Select all files"
+                    :checked="allPicked"
+                    :indeterminate="pickedHere.length > 0 && !allPicked"
+                    @change="pickAll(($event.target as HTMLInputElement).checked)"
+                  />
+                  <span class="views" role="group" aria-label="List the album by">
+                    <ViewTab :pressed="!tracks" :count="group.files.length" @click="view = 'files'">Files</ViewTab>
+                    <ViewTab
+                      v-tip="missing ? `${plural(missing, 'track')} with no file` : 'Every track has a file'"
+                      :pressed="!!tracks"
+                      :count="group.tracks.length"
+                      @click="view = 'tracks'"
+                      >Tracks</ViewTab
+                    >
+                  </span>
+                </span>
+                <template v-if="tracks">
+                  <span class="label">Title</span>
+                  <span class="label">File</span>
+                </template>
+                <span v-if="!group.tracks" class="pick label">
                   <TickBox
                     v-if="canMove && group.files.length > 1"
                     aria-label="Select all files"
@@ -758,6 +801,7 @@ async function search() {
                   </SortHeading>
                   <template v-else>{{ plural(group.files.length, "file") }}</template>
                 </span>
+                <template v-if="!tracks">
                 <span>
                   <SortHeading :direction="direction('source')" @click="sortBy('source')">
                     Current name
@@ -786,7 +830,31 @@ async function search() {
                     </ActionButton>
                   </span>
                 </span>
+                </template>
               </FileRow>
+              <template v-if="tracks">
+                <FileRow v-for="track in tracks" :key="track.label" :problem="!track.fileId">
+                  <EpisodeCode :problem="!track.fileId">{{ track.label }}</EpisodeCode>
+                  <span class="row between nowrap"
+                    ><span class="clip">{{ track.title }}</span
+                    ><span v-if="track.lengthMs" class="muted mono">{{ duration(track.lengthMs) }}</span></span
+                  >
+                  <template v-if="track.fileId && fileById.get(track.fileId)">
+                    <span v-if="fileById.get(track.fileId)!.excluded" class="muted"
+                      >Left out of the next batch:
+                      <FilePath :path="fileById.get(track.fileId)!.source" muted
+                    /></span>
+                    <FilePath v-else :path="fileById.get(track.fileId)!.source" :tip="fileById.get(track.fileId)!.path" />
+                  </template>
+                  <IssueText v-else>No file for this track</IssueText>
+                </FileRow>
+                <FileRow v-for="file in offTracks" :key="file.id" problem>
+                  <EpisodeCode problem>{{ file.label }}</EpisodeCode>
+                  <span class="muted">On no track</span>
+                  <FilePath :path="file.source" :tip="file.path" muted />
+                </FileRow>
+              </template>
+              <template v-else>
               <FileRow
                 v-for="file in files"
                 :key="file.id"
@@ -877,6 +945,7 @@ async function search() {
                   </template>
                 </form>
               </FileRow>
+              </template>
             </div>
           </div>
 
@@ -941,6 +1010,8 @@ async function search() {
 /* A row scrolled to stops clear of the column headings. */
 .files{display:grid;grid-template-columns:max-content minmax(0,2fr) minmax(0,3fr);grid-auto-rows:max-content;align-content:start;column-gap:var(--space-surface);scroll-padding-top:calc(var(--size-control) + var(--space-nested))}
 .edit{grid-column:2/-1}
+.nowrap{flex-wrap:nowrap}
+.clip{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (max-width:760px){
   .files{grid-template-columns:minmax(0,1fr)}
   .grouprow{grid-template-columns:minmax(0,1fr)}

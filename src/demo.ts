@@ -2,6 +2,7 @@
 // Nothing here reads or renames local files or contacts a metadata source.
 import type { MediaApi } from "../core/api.ts";
 import { parseMediaPath } from "../core/parse.ts";
+import { musicParsed, trackHints } from "../core/music.ts";
 import { createPlan } from "../core/plan.ts";
 import type { PathOps, PlanFs } from "../core/plan.ts";
 import { Providers } from "../core/providers.ts";
@@ -19,6 +20,12 @@ import type {
 } from "../core/types.ts";
 
 const ROOT = "/Example media";
+// One album, read from its folder and file names as untagged files are.
+const ALBUM_FOLDER = "Radiohead - OK Computer (1997) [FLAC]";
+const ALBUM_TRACKS = ["Airbag", "Paranoid Android", "Subterranean Homesick Alien", "Exit Music (For a Film)", "Let Down", "Karma Police", "Fitter Happier", "Electioneering", "Climbing Up the Walls", "No Surprises", "Lucky", "The Tourist"];
+function albumFiles() {
+  return ALBUM_TRACKS.map((title, index) => `${ALBUM_FOLDER}/${String(index + 1).padStart(2, "0")} - ${title}.flac`);
+}
 const severance = "Severance.S01.1080p.WEB-DL-GRP/Severance.S01E0";
 const EXAMPLE_FILES = [
   `${severance}1.1080p.WEB-DL-GRP.mkv`,
@@ -37,7 +44,42 @@ const EXAMPLE_FILES = [
   "Dune.2021.2160p.WEB-DL.mkv",
   "Dune.2021.1080p.BluRay.mkv",
   "Solaris.mkv",
+  ...albumFiles(),
 ];
+
+/** Two issues of the album, so the one with the files' track count is the one suggested. */
+const RELEASES = [
+  { id: "0b6b4ba0-d36f-47bd-b4ea-6a5b91842d29", date: "1997-05-21", country: "GB", disambiguation: "", media: [ALBUM_TRACKS] },
+  {
+    id: "5d3e5f3a-9e61-4b3e-8a8e-2f6c0e6a1c4b",
+    date: "2009-03-24",
+    country: "GB",
+    disambiguation: "collector's edition",
+    media: [ALBUM_TRACKS, ["Polyethylene (Parts 1 & 2)", "Pearly*", "Meeting in the Aisle", "A Reminder", "Melatonin", "Palo Alto", "How I Made My Millions", "Airbag (live)"]],
+  },
+];
+const releaseJson = (release: (typeof RELEASES)[number]) => ({
+  id: release.id,
+  title: "OK Computer",
+  date: release.date,
+  country: release.country,
+  disambiguation: release.disambiguation,
+  "artist-credit": [{ name: "Radiohead" }],
+  "track-count": release.media.flat().length,
+  "cover-art-archive": { front: true },
+  media: release.media.map((titles, disc) => ({
+    position: disc + 1,
+    format: "CD",
+    "track-count": titles.length,
+    tracks: titles.map((title, index) => ({
+      id: `${release.id.slice(0, 24)}${String(disc * 100 + index + 1).padStart(12, "0")}`,
+      position: index + 1,
+      title,
+      // Lengths for the track list to show; not the album's real ones.
+      length: 180000 + ((index * 37) % 11) * 17000,
+    })),
+  })),
+});
 
 const SHOWS = [
   {
@@ -87,7 +129,16 @@ const FILMS = [
 async function catalogue(url: URL): Promise<Response> {
   // A real source takes a moment; without this, progress and cancelling never show.
   await new Promise((resolve) => setTimeout(resolve, 350));
-  // Only TMDB is canned; the other sources have nothing to add.
+  if (url.hostname === "musicbrainz.org") {
+    const id = /^\/ws\/2\/release\/([0-9a-f-]{36})$/.exec(url.pathname)?.[1];
+    if (!id)
+      return Response.json({
+        releases: /ok computer/i.test(url.searchParams.get("query") ?? "") ? RELEASES.map(releaseJson) : [],
+      });
+    const release = RELEASES.find((item) => item.id === id);
+    return release ? Response.json(releaseJson(release)) : new Response("", { status: 404 });
+  }
+  // Only TMDB and MusicBrainz are canned; the other sources have nothing to add.
   if (url.hostname !== "api.themoviedb.org")
     return Response.json(url.hostname === "kitsu.io" ? { data: [] } : []);
   const at = url.pathname.replace("/3/", "");
@@ -177,14 +228,10 @@ let files: MediaFile[] = [];
 function exampleFiles(): MediaFile[] {
   return [...EXAMPLE_FILES, ...generatedFiles()].map((relative, index) => {
     const path = `${ROOT}/${relative}`;
-    return {
-      id: `example-${index}`,
-      path,
-      root: ROOT,
-      name: relative.split("/").at(-1)!,
-      size: 2 ** 30,
-      parsed: parseMediaPath(path, ROOT),
-    };
+    const base = { id: `example-${index}`, path, root: ROOT, name: relative.split("/").at(-1)!, size: 2 ** 30 };
+    if (!path.endsWith(".flac")) return { ...base, parsed: parseMediaPath(path, ROOT) };
+    const track = trackHints(path, ROOT, {});
+    return { ...base, size: 2 ** 25, track, parsed: musicParsed(track) };
   });
 }
 
@@ -203,6 +250,7 @@ const SIDECAR_FILES = [
   "The Bear/Season 2/06 - fishes.nfo",
   "The Bear/poster.jpg",
   "Arrival.2016.1080p.BluRay.x264-GRP/fanart.jpg",
+  `${ALBUM_FOLDER}/cover.jpg`,
 ];
 
 function memoryPlanFs(files: MediaFile[]): PlanFs {

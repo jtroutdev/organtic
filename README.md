@@ -4,7 +4,7 @@
 
 <h1>Organtic</h1>
 
-**Match movie and TV files to a catalogue, then rename them safely.**<br>
+**Match movie, TV and music files to a catalogue, then rename them safely.**<br>
 Local-first, keyboard-friendly, and nothing moves that the preview did not show.
 
 [![CI](https://github.com/jtroutdev/organtic/actions/workflows/ci.yml/badge.svg)](https://github.com/jtroutdev/organtic/actions/workflows/ci.yml)
@@ -12,7 +12,7 @@ Local-first, keyboard-friendly, and nothing moves that the preview did not show.
 ![Node 24 or later](https://img.shields.io/badge/node-%E2%89%A5%2024-6450ff)
 ![Windows, macOS and Linux](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-6450ff)
 
-[Run it](#run-it) · [The workflow](#the-workflow) · [Naming](#naming) · [Sources](#metadata-and-sources) · [Anime](#anime) · [File safety](#file-safety)
+[Run it](#run-it) · [The workflow](#the-workflow) · [Naming](#naming) · [Sources](#metadata-and-sources) · [Anime](#anime) · [Music](#music) · [File safety](#file-safety)
 
 </div>
 
@@ -48,6 +48,7 @@ Organtic is an independent desktop application built with Electron and Vue on a 
 - [Metadata and sources](#metadata-and-sources)
   - [How a search works](#how-a-search-works)
 - [Anime](#anime)
+- [Music](#music)
 - [What travels with a video](#what-travels-with-a-video)
 - [Where files go](#where-files-go)
 - [File safety](#file-safety)
@@ -58,7 +59,7 @@ Organtic is an independent desktop application built with Electron and Vue on a 
 
 - **A four-step wizard.** Add files, Matching, Preview, Done. The header shows where you are, and each step's way back and forward sits in a footer.
 - **Matches you can check.** Every group says why it was matched and offers the alternatives as poster cards. Nothing is renamed on a suggestion alone.
-- **Four sources.** TMDB, TVmaze and Kitsu, with TheTVDB for anime specials. You bring your own keys; none is bundled.
+- **Five sources.** TMDB, TVmaze and Kitsu, with TheTVDB for anime specials, and MusicBrainz for albums. You bring your own keys; none is bundled.
 - **Plex and Jellyfin naming, or your own.** Presets, or templates built from placeholders with a live example.
 - **Anime handled properly.** Fansub names, absolute numbering, and Kitsu entries placed in the season Plex expects.
 - **Sidecars come along.** Subtitles, NFO files and artwork move with their video, and new NFO files and artwork can be written.
@@ -129,7 +130,7 @@ The header shows the four steps, **Add files**, **Matching**, **Preview** and **
 
 ### 2. Matching
 
-Files are grouped by show or film and looked up straight away, three groups at a time. Matching shows how many are done and can cancel the rest; cancelled groups keep any match they already had and can be searched by hand.
+Files are grouped by show, film or album and looked up straight away, three groups at a time. Matching shows how many are done and can cancel the rest; cancelled groups keep any match they already had and can be searched by hand.
 
 Each group is one of:
 
@@ -221,7 +222,7 @@ Each list is a single tab stop, page changes move focus to the page heading, out
 
 ## Naming
 
-Settings offers a **Plex** preset (the default), a **Jellyfin** preset, and **Custom** templates for films and episodes.
+Settings offers a **Plex** preset (the default), a **Jellyfin** preset, and **Custom** templates for films, episodes and albums. Albums have placeholders of their own; see [Music](#music).
 
 | Placeholder | Gives |
 | --- | --- |
@@ -300,6 +301,8 @@ No credential is bundled. Keys are encrypted with the operating system's keychai
 | **TVmaze** | TV shows | None | Used for shows when no TMDB token is set. Data is licensed CC BY-SA; attribution and share-alike conditions apply independently of this app's MIT license. [API documentation and license](https://www.tvmaze.com/api) |
 | **Kitsu** | Anime, with romaji, English, and Japanese titles and per-episode titles | None | Only used for groups searched as **Anime**; see [Anime](#anime). [Kitsu API](https://kitsu.docs.apiary.io) |
 | **TheTVDB** (optional) | Titles for anime specials numbered as TVDB lists them | Your own v4 API key, and a subscriber PIN if your key requires one | The key is checked by signing in when you save it. [API information](https://thetvdb.com/api-information) |
+| **MusicBrainz** | Albums and their track lists | None | Asked about one request a second, as it requires. Core data is CC0; its terms for commercial use are not yet settled for this app. [Web service](https://musicbrainz.org/doc/MusicBrainz_API) |
+| **Cover Art Archive** | Album covers | None | Only when artwork downloads are turned on. Images are served from the Internet Archive. [API](https://musicbrainz.org/doc/Cover_Art_Archive/API) |
 
 Embedded container metadata is not implemented.
 
@@ -386,6 +389,19 @@ A Kitsu show on Matching has a **Number seasons and episodes as** switch between
 
 </details>
 
+## Music
+
+Audio files (FLAC, MP3, M4A, Ogg and Opus) are taken from what you add alongside video, read for their tags, and grouped by album. An album and a video are never in one group.
+
+- **What is read.** The album, album artist, track and disc numbers, title and year come from the tags first: ID3, Vorbis comments and MP4 atoms. Where a file has none, they are read from its folder and name, as in `Artist - Album (1997) [FLAC]/01 - Title.flac`. Folders above the one you added are never read.
+- **How an album is matched.** Files already tagged with one MusicBrainz release are looked up by it, with no search. Otherwise MusicBrainz is searched by album and artist, and the release whose track count is the number of files is preferred, so a deluxe edition is not suggested for the standard tracks. Each match card shows the artist, format, country and track count, which is what tells editions apart.
+- **Searching.** Type the album's name, or `Artist - Album` to search for the artist too.
+- **Each file is placed on a track** by its number and title. A file that fits no track of the release is reported on the file and left where it is. The **Tracks** view, beside **Files** above an album's list, lists the release track by track with the file placed on each, marks the tracks no file is on, and ends with any file that is on no track.
+- **Naming.** Both presets use `{albumartist}/{album} ({year})/{disc}-{track:00} - {title}`, which gives `Radiohead/OK Computer (1997)/02 - Paranoid Android.flac`; `{disc}` is filled only on an album of more than one disc. The album template's placeholders are `{albumartist}`, `{artist}` (each track's own), `{album}`, `{year}`, `{disc}`, `{track}` and `{title}`, and its file name must include `{track}` and `{title}`.
+- **Folders.** The album artist's folder plays the part a show's folder does: adding an artist's folder does not create a second one inside it, and an added album folder is renamed into its artist's folder as the album's folder.
+- **Cover art.** `cover.jpg`, `folder.jpg` and similar already beside the tracks move with them. With artwork downloads on, an album with a front cover on the Cover Art Archive gets it as `cover.jpg`, unless one is already there.
+- **Not done.** No tags are written, no NFO is written for a track, and audio is not fingerprinted.
+
 ## What travels with a video
 
 | Sidecar | What happens |
@@ -448,7 +464,8 @@ By default files are organised into Plex folders (`Show (2022)/Season 01/…`, `
 - **Not all-or-nothing.** A failure can leave a partially applied batch. History retains the plan for recovery. Undo can also stop partway at a conflict; earlier reversals remain recorded. No all-or-nothing or power-loss durability guarantee is made.
 - **Journals are plain files.** Journal files in Electron's per-user application data directory contain absolute paths and metadata. They are local and not encrypted. Keep them until you no longer need recovery. The saved queue, `queue.json`, is beside them and holds the paths of the files in the queue.
 - **One drive per group.** Files are never moved across volumes.
-- **Not supported.** Disc structures, music, and embedded container metadata.
+- **Not supported.** Disc structures and embedded container metadata.
+- **Music is rename and organise only.** Tags are read, never written; files that are not tagged and not named after their album or tracks cannot be matched, since audio is not fingerprinted. Formats are FLAC, MP3, M4A, Ogg Vorbis and Opus.
 - **TVmaze specials.** TVmaze gives specials no number, so a show matched there cannot name an `S00` file; the file is reported and left where it is.
 - **Shows named by air date on TVmaze, outside the Plex preset.** TVmaze may list a long-running show as several shows, one per era or host. With the Jellyfin preset or your own templates, a dated file is named by that show's own seasons, `The Daily Show (2023)/Season 02/…`, which Jellyfin could not identify online. Choose the TMDB match where there is one. The Plex preset names such files by date; see [Episodes named by air date](#episodes-named-by-air-date).
 - **Season posters in Kodi.** Kodi did not show the season posters saved beside the episodes in a test.

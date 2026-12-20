@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
 import {
+  MUSIC_PLACEHOLDERS,
+  MUSIC_TEMPLATE,
   PLACEHOLDERS,
   PRESETS,
   renderTemplate,
+  renderTrack,
+  validateMusicTemplate,
   validateTemplate,
 } from "../../core/naming.ts";
+import type { Release } from "../../core/music.ts";
 import { BATCH_OPTIONS, type BatchOption } from "../../core/settings.ts";
 import type { MediaLike, NamingPreset } from "../../core/types.ts";
 import ActionButton from "../components/ActionButton.vue";
@@ -38,6 +43,23 @@ const SAMPLES: Record<"movie" | "episode", MediaLike> = {
     episodeTitle: "Half Loop & In Perpetuity",
   },
 };
+/** An album for the music template's example: one disc, so {disc} is left out as it would be. */
+const ALBUM: Release = {
+  id: "",
+  title: "OK Computer",
+  artist: "Radiohead",
+  year: 1997,
+  date: "1997-05-21",
+  country: "GB",
+  format: "CD",
+  trackCount: 12,
+  disambiguation: "",
+  sourceUrl: "",
+  discCount: 1,
+  tracks: [
+    { id: "", recordingId: "", disc: 1, position: 2, title: "Paranoid Android", artist: "Radiohead", lengthMs: null },
+  ],
+};
 const LANGUAGES = [
   ["en-US", "English"],
   ["de-DE", "Deutsch"],
@@ -61,7 +83,7 @@ const WORDS: Record<BatchOption, [label: string, note: string]> = {
   sidecars: ["Move existing NFO files and artwork", "Those named after a video, and a film or season folder's own poster, fanart and NFO"],
   nfo: ["Write NFO metadata files", "Read by Kodi and Jellyfin, ignored by Plex"],
   removeEmpty: ["Remove folders left empty after organising", "A folder that still holds anything is kept"],
-  artwork: ["Download posters and backdrops", "Saved as poster and fanart images in each title's folder; existing artwork is never replaced"],
+  artwork: ["Download posters, backdrops and album covers", "Saved as poster and fanart images in each title's folder, and as cover.jpg beside an album's tracks; existing artwork is never replaced"],
 };
 const toggles = [
   ["skipExtras", "Set samples, trailers and extras aside", "They stay listed under the queue and can be included by hand"],
@@ -70,33 +92,39 @@ const toggles = [
 ] as const;
 
 // Templates are edited as a draft and saved together, so a half-typed one is never used.
-const draft = reactive({ ...store.settings.templates });
+// Settings saved before music have no album template; they are shown the one they will use.
+const templatesOf = (templates: typeof store.settings.templates) => ({
+  movie: templates.movie,
+  episode: templates.episode,
+  music: templates.music ?? MUSIC_TEMPLATE,
+});
+const draft = reactive(templatesOf(store.settings.templates));
 const preset = ref(store.settings.preset);
 watch(
   () => store.settings,
   (settings) => {
-    Object.assign(draft, settings.templates);
+    Object.assign(draft, templatesOf(settings.templates));
     preset.value = settings.preset;
   },
 );
-const fields = [
-  ["movie", "Films", "movie"],
-  ["episode", "TV episodes", "tv"],
-] as const;
-const errors = computed(() => ({
+type TemplateKey = keyof typeof draft;
+const fields: [TemplateKey, string][] = [
+  ["movie", "Films"],
+  ["episode", "TV episodes"],
+  ["music", "Albums"],
+];
+const errors = computed<Record<TemplateKey, string[]>>(() => ({
   movie: validateTemplate(draft.movie, "movie"),
   episode: validateTemplate(draft.episode, "tv"),
+  music: validateMusicTemplate(draft.music),
 }));
-const example = (key: "movie" | "episode") =>
-  `${renderTemplate(draft[key], SAMPLES[key]).join("/")}.mkv`;
-const dirty = computed(
-  () =>
-    draft.movie !== store.settings.templates.movie ||
-    draft.episode !== store.settings.templates.episode,
-);
-const valid = computed(
-  () => !errors.value.movie.length && !errors.value.episode.length,
-);
+const example = (key: TemplateKey) =>
+  key === "music"
+    ? `${renderTrack(draft.music, ALBUM, ALBUM.tracks[0]!).join("/")}.flac`
+    : `${renderTemplate(draft[key], SAMPLES[key]).join("/")}.mkv`;
+const saved = computed(() => templatesOf(store.settings.templates));
+const dirty = computed(() => fields.some(([key]) => draft[key] !== saved.value[key]));
+const valid = computed(() => fields.every(([key]) => !errors.value[key].length));
 function pick(id: NamingPreset) {
   preset.value = id;
   if (id !== "custom") {
@@ -159,7 +187,7 @@ const sections = computed<[string, string, string, string][]>(() => [
   [
     "sources",
     "Sources",
-    store.sources.tmdb === "none" ? "TVmaze and Kitsu" : "TMDB, TVmaze and Kitsu",
+    store.sources.tmdb === "none" ? "TVmaze, Kitsu and MusicBrainz" : "TMDB, TVmaze, Kitsu and MusicBrainz",
     store.sources.tmdb === "none" ? "warn" : "ok",
   ],
   ["behaviour", "Adding and renaming", "Defaults for every batch", "ok"],
@@ -232,7 +260,7 @@ const sections = computed<[string, string, string, string][]>(() => [
           <span v-if="dirty" class="muted">Not saved yet.</span>
         </div>
         <div class="stack">
-          <h3 class="label">Placeholders</h3>
+          <h3 class="label">Film and TV placeholders</h3>
           <div class="tokens">
             <code v-for="name in PLACEHOLDERS" :key="name" v-text="'{' + name + '}'"></code>
             <code>{season:00}</code>
@@ -241,6 +269,18 @@ const sections = computed<[string, string, string, string][]>(() => [
             “/” starts a folder. Add :00 to pad a number. A placeholder with no
             value is dropped along with its empty brackets. {idsource} and {id}
             give the best ID the match has: TMDB, then TVDB, then IMDb.
+          </p>
+        </div>
+        <div class="stack">
+          <h3 class="label">Album placeholders</h3>
+          <div class="tokens">
+            <code v-for="name in MUSIC_PLACEHOLDERS" :key="name" v-text="'{' + name + '}'"></code>
+            <code>{track:00}</code>
+          </div>
+          <p class="muted">
+            {albumartist} is the album's artist, and {artist} each track's own.
+            {disc} is filled only on an album of more than one disc. The file
+            name needs {track} and {title}, so two tracks never share a name.
           </p>
         </div>
       </template>
@@ -321,6 +361,18 @@ const sections = computed<[string, string, string, string][]>(() => [
           :disabled="store.busy"
           @change="saveSettings({ animeTitles: $event })"
         />
+        <div class="section">
+          <h3 class="sub">MusicBrainz</h3>
+          <p class="muted">
+            Albums and their track lists. Needs no account; it answers about one
+            request a second, so a large music import takes a while to look up.
+            Album covers, when artwork is downloaded, come from the
+            <WebLink @click="api.openReference('coverArt')">Cover Art Archive</WebLink>.
+            Data from
+            <WebLink @click="api.openReference('musicbrainz')">MusicBrainz</WebLink>,
+            which does not endorse this app.
+          </p>
+        </div>
         <div class="section">
           <h3 class="sub">TheTVDB <span class="muted">(optional)</span></h3>
           <p class="muted">

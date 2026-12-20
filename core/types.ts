@@ -392,6 +392,19 @@ export interface QueueGroup {
   destination: string;
   /** A folder other than the one its files were added from was chosen for it. */
   destinationChanged: boolean;
+  /** An album's chosen release, track by track, with the file placed on each; absent otherwise. */
+  tracks?: QueueTrack[];
+}
+
+/** One track of an album's chosen release, as Matching compares it with the files. */
+export interface QueueTrack {
+  /** "03", or "1-03" on an album of more than one disc, as the files are labelled. */
+  label: string;
+  title: string;
+  /** Its length in milliseconds, when MusicBrainz knows it. */
+  lengthMs: number | null;
+  /** The file placed on this track, or null when none of the group's files is. */
+  fileId: string | null;
 }
 
 export type Catalogue = "tmdb" | "tvdb";

@@ -1,4 +1,4 @@
-import { PLEX_TEMPLATES, PRESETS, validateTemplate } from "./naming.ts";
+import { MUSIC_TEMPLATE, PLEX_TEMPLATES, PRESETS, validateMusicTemplate, validateTemplate } from "./naming.ts";
 import type { AppSettings } from "./types.ts";
 
 /**
@@ -74,11 +74,17 @@ export function mergeSettings(
             typeof given.episode === "string"
               ? given.episode
               : base.templates.episode,
+          // Settings saved before music had no album template; they take the preset's.
+          music:
+            typeof given.music === "string"
+              ? given.music
+              : (base.templates.music ?? MUSIC_TEMPLATE),
         }
       : { ...PRESETS[preset] };
   const errors = [
     ...validateTemplate(templates.movie, "movie").map((e) => `Films: ${e}`),
     ...validateTemplate(templates.episode, "tv").map((e) => `TV episodes: ${e}`),
+    ...validateMusicTemplate(templates.music ?? MUSIC_TEMPLATE).map((e) => `Albums: ${e}`),
   ];
   if (errors.length) throw new Error(errors.join(" "));
   return {
