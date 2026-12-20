@@ -9,6 +9,7 @@ import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from "./media.ts";
 import { musicParsed, trackHints } from "./music.ts";
 import { parseMediaPath } from "./parse.ts";
 import { readTags } from "./tags.ts";
+import { fromBase64, TAG_SKIPS } from "./tagWrite.ts";
 import { ReplyTooLarge, streamBytesLimited } from "./http.ts";
 import { commonFolder, isInside } from "./paths.ts";
 import {
@@ -28,7 +29,7 @@ export { messageOf };
 
 const ARTWORK_LIMIT = 20 * 1024 * 1024;
 /** Where the app plans: the real filesystem, and Node's own path handling. */
-const NODE_ENV: PlanEnv = { fs, path };
+const NODE_ENV: PlanEnv = { fs, path, openTags };
 /** The app's planner, which is the browser preview's planner with the real filesystem behind it. */
 export const createPlan = (selections: Selection[], options: PlanOptions = {}) =>
   planWith(selections, options, NODE_ENV);
@@ -49,6 +50,7 @@ import type {
   PlanOptions,
   ScanResult,
   Selection,
+  TagOperation,
 } from "./types.ts";
 
 /** Calls that tests replace: the filesystem ones to simulate volumes without hard links, `fetch` for artwork. */
@@ -70,18 +72,99 @@ const same = (stat: PlanStat | null, expected: Fingerprint) =>
 const extensionOf = (file: string) => path.extname(file).slice(1).toLowerCase();
 const isAudio = (file: string) => AUDIO_EXTENSIONS.includes(extensionOf(file));
 
+/** Up to `length` bytes from `offset`; fewer at the end of the file. */
+async function readAt(handle: FileHandle, offset: number, length: number) {
+  const buffer = new Uint8Array(length);
+  const { bytesRead } = await handle.read(buffer, 0, length, offset);
+  return buffer.subarray(0, bytesRead);
+}
+
 /** The tags of one audio file, read through a handle that is closed again whatever happens. */
 async function tagsOf(file: string, size: number) {
   const handle = await fs.open(file, "r");
   try {
-    return await readTags({
-      size,
-      async read(offset, length) {
-        const buffer = new Uint8Array(length);
-        const { bytesRead } = await handle.read(buffer, 0, length, offset);
-        return buffer.subarray(0, bytesRead);
-      },
-    });
+    return await readTags({ size, read: (offset, length) => readAt(handle, offset, length) });
+  } finally {
+    await handle.close();
+  }
+}
+
+/** A file opened for the planner to read its tag space; the planner closes it. */
+async function openTags(file: string) {
+  const handle = await fs.open(file, "r");
+  try {
+    const { size, nlink } = await handle.stat();
+    return {
+      links: nlink,
+      source: { size, read: (offset: number, length: number) => readAt(handle, offset, length) },
+      close: () => handle.close(),
+    };
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
+const equalBytes = (a: Uint8Array, b: Uint8Array) =>
+  a.length === b.length && a.every((byte, i) => byte === b[i]);
+
+/** Why a track's tags were left as they are when the batch came to them; the batch goes on. */
+class TagsLeftAlone extends Error {}
+
+/**
+ * Writes a track's tags in place: the file must be the one previewed, with one name, and each
+ * range must still hold what the preview read. Opening with "r+" neither creates nor truncates.
+ */
+async function writeTags(op: TagOperation) {
+  const before = await fs.lstat(op.target);
+  if (!same(before, op.fingerprint))
+    throw new TagsLeftAlone("The file changed since the preview, so its tags were left as they are.");
+  if (before.nlink > 1) throw new TagsLeftAlone(TAG_SKIPS.linked);
+  const handle = await fs.open(op.target, "r+");
+  try {
+    const opened = await handle.stat();
+    if (opened.ino !== before.ino || opened.dev !== before.dev)
+      throw new TagsLeftAlone("The file changed since the preview, so its tags were left as they are.");
+    const ranges = op.ranges.map((range) => ({ at: range.at, before: fromBase64(range.before), after: fromBase64(range.after) }));
+    for (const range of ranges)
+      if (!equalBytes(await readAt(handle, range.at, range.before.length), range.before))
+        throw new TagsLeftAlone("Its tags changed since the preview, so they were left as they are.");
+    for (const range of ranges) await handle.write(range.after, 0, range.after.length, range.at);
+    await handle.sync();
+    const { size, mtimeMs } = await handle.stat();
+    return { size, mtimeMs };
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Puts a track's old tag bytes back, if what is there is what the batch wrote (or the write
+ * never happened), and its old modified time with them. Returns the file as it now is, which
+ * the undo of its move trusts in place of the time recorded before the tags changed it.
+ */
+async function untag(op: TagOperation): Promise<Fingerprint> {
+  const stat = await fs.lstat(op.target).catch((error) => {
+    if (codeOf(error) === "ENOENT") return null;
+    throw error;
+  });
+  if (!stat) throw new Error(`The tagged file is missing; recovery stopped: ${op.target}`);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== op.fingerprint.size)
+    throw new Error(`Tagged file changed; recovery stopped: ${op.target}`);
+  const handle = await fs.open(op.target, "r+");
+  try {
+    const ranges = op.ranges.map((range) => ({ at: range.at, before: fromBase64(range.before), after: fromBase64(range.after) }));
+    const now = await Promise.all(ranges.map((range) => readAt(handle, range.at, range.before.length)));
+    if (!ranges.every((range, i) => equalBytes(now[i]!, range.before))) {
+      if (!ranges.every((range, i) => equalBytes(now[i]!, range.after) || equalBytes(now[i]!, range.before)))
+        throw new Error(`Tags changed since the batch; recovery stopped: ${op.target}`);
+      for (const range of ranges) await handle.write(range.before, 0, range.before.length, range.at);
+      await handle.sync();
+      // The file's old time, so it is as it was. Best effort: the move's undo goes by what it now is.
+      await handle.utimes(stat.atime, new Date(op.fingerprint.mtimeMs)).catch(() => {});
+    }
+    const { dev, ino, size, mtimeMs } = await handle.stat();
+    return { dev, ino, size, mtimeMs };
   } finally {
     await handle.close();
   }
@@ -499,7 +582,8 @@ export async function checkRoom(
   // The plan is written to the record once, and each change adds a line or two.
   await need(journalDir, Buffer.byteLength(JSON.stringify(plan)) + plan.operations.length * 128);
   for (const op of plan.operations) {
-    if (op.type === "rmdir") continue;
+    // A tag is written over bytes already there; it needs no room.
+    if (op.type === "rmdir" || op.type === "tag") continue;
     await need(
       path.dirname(op.target),
       op.type === "write"
@@ -551,8 +635,11 @@ export class BatchNotStarted extends Error {
   readonly started = false;
 }
 
-/** The journal format this build writes, and the newest it can read. */
-export const JOURNAL_VERSION = 1;
+/**
+ * The newest journal format this build reads. A batch that writes tags is recorded as version 2,
+ * so a build that cannot undo tags refuses it; any other batch is still version 1.
+ */
+export const JOURNAL_VERSION = 2;
 
 /** What a batch or an undo reports when it was asked to stop between operations. */
 export const STOPPED = "You stopped the batch.";
@@ -582,7 +669,8 @@ export async function applyPlan(
     await fs.writeFile(journal, "", { flag: "wx", mode: 0o600 });
     created = true;
     writer = await JournalWriter.open(journal);
-    await writer.write({ type: "plan", version: JOURNAL_VERSION, plan });
+    const version = plan.operations.some((op) => op.type === "tag") ? 2 : 1;
+    await writer.write({ type: "plan", version, plan });
     await writer.flush();
   } catch (error) {
     // The record is written before the first change, so a batch without one never began.
@@ -608,7 +696,8 @@ async function checkPlan(plan: Plan, journalDir: string) {
   // Each destination folder is read once, however many files go into it.
   const listings = new Map<string, Set<string>>();
   for (const op of plan.operations) {
-    if (op.type === "mkdir" || op.type === "rmdir") continue;
+    // A tag is written into a file the batch moves there, which the source checks cover.
+    if (op.type === "mkdir" || op.type === "rmdir" || op.type === "tag") continue;
     if (op.type === "move" && !same(await exists(op.source), op.fingerprint))
       throw new Error("A source changed. Generate a fresh preview.");
     const folder = path.dirname(op.target);
@@ -670,7 +759,15 @@ async function runPlan(
         let saved: { size: number; mtimeMs: number } | undefined;
         let skipped: string | undefined;
         if (op.type === "move") await noReplaceMove(op, io);
-        else if (op.type === "download") {
+        else if (op.type === "tag") {
+          try {
+            saved = await writeTags(op);
+          } catch (error) {
+            // The file stays where the batch put it, with the tags it had.
+            if (!(error instanceof TagsLeftAlone)) throw error;
+            skipped = error.message;
+          }
+        } else if (op.type === "download") {
           try {
             saved = await download(op, io.fetch ?? fetch);
           } catch (error) {
@@ -1047,6 +1144,8 @@ export async function undoBatch(
   const journal = await JournalWriter.open(file);
   let finished = 0;
   onProgress?.(0, todo.length);
+  // Tracks whose tags were put back, as they now are: the undo of their move goes by this.
+  const untagged = new Map<string, Fingerprint>();
   const putBack = async (index: number) => {
     await journal.write({ type: "undo-done", index });
     onProgress?.(++finished, todo.length);
@@ -1105,6 +1204,11 @@ export async function undoBatch(
         await putBack(index);
         continue;
       }
+      if (op.type === "tag") {
+        untagged.set(op.target, await untag(op));
+        await putBack(index);
+        continue;
+      }
       if (op.type === "rmdir") {
         // Put the removed folder back so the files can return to it.
         await fs.mkdir(op.target, { recursive: true });
@@ -1139,17 +1243,16 @@ export async function undoBatch(
           throw new Error(
             `Original path is occupied; recovery stopped: ${op.source}`,
           );
-        if (target && !same(target, op.fingerprint))
+        // A track whose tags were put back has its old bytes but perhaps not its old time.
+        const moved = untagged.get(op.target) ?? op.fingerprint;
+        if (target && !same(target, moved))
           throw new Error(`Renamed file changed; recovery stopped: ${op.target}`);
         if (!target && !source)
           throw new Error(
             `Both paths are missing; recovery stopped: ${op.source}`,
           );
         if (target && !source)
-          await noReplaceMove(
-            { source: op.target, target: op.source, fingerprint: op.fingerprint },
-            io,
-          );
+          await noReplaceMove({ source: op.target, target: op.source, fingerprint: moved }, io);
         else if (target && source) {
           // Interrupted after link, before unlink: both names must be the same file.
           if (target.dev !== source.dev || target.ino !== source.ino)

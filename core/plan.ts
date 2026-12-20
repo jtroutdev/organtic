@@ -16,6 +16,8 @@ import { normalizeTitle, parseStem } from "./parse.ts";
 import { nameVersions } from "./versions.ts";
 import { nameOf, PLEX_TEMPLATES, safeName } from "./naming.ts";
 import { isBelow } from "./paths.ts";
+import { albumTagsOf, planTagEdit, TAG_SKIPS, toBase64 } from "./tagWrite.ts";
+import type { ByteSource } from "./tags.ts";
 import type {
   Fingerprint,
   MediaLike,
@@ -27,6 +29,7 @@ import type {
   Plan,
   PlanOptions,
   Selection,
+  TagOperation,
 } from "./types.ts";
 
 /** What `lstat` tells the planner. Node's `Stats` is one of these, and so is a stand-in. */
@@ -64,6 +67,11 @@ export interface PathOps {
 export interface PlanEnv {
   fs: PlanFs;
   path: PathOps;
+  /**
+   * Opens a file to read its tag space, with how many names its data has. Without it, as in
+   * the browser preview, no tags are planned.
+   */
+  openTags?(file: string): Promise<{ source: ByteSource; links: number; close(): Promise<void> }>;
 }
 
 export const PLAIN: Record<string, string> = {
@@ -278,6 +286,8 @@ export async function createPlan(
   }[] = [];
   // NFO files on their way to a new name, and the ones that would be written if none arrives.
   const nfos = new Set<string>();
+  // Tags are written once every file is in place, and before any imported folder is renamed.
+  const tagOps: TagOperation[] = [];
   const unwritten: { target: string; media: Selection["media"]; changes: Changes }[] = [];
   // tvshow.nfo for each show folder, written once every move into it is known.
   const showNfos = new Map<string, { target: string; media: Selection["media"]; changes: Changes }>();
@@ -606,6 +616,32 @@ export async function createPlan(
         const target = path.join(await titleFolder(), "tvshow.nfo");
         if (!showNfos.has(key(target))) showNfos.set(key(target), { target, media, changes });
       }
+      // A track's album tags, written into the file where it lands, if its tag space allows.
+      if (options.tags && media.kind === "music" && media.release && media.track && env.openTags) {
+        const opened = await env.openTags(file.path);
+        try {
+          const edit =
+            opened.links > 1
+              ? ({ kind: "skip", reason: "linked" } as const)
+              : await planTagEdit(opened.source, albumTagsOf(media.release, media.track));
+          if (edit.kind === "edit") {
+            tagOps.push({
+              type: "tag",
+              target,
+              fingerprint: fingerprint(stat),
+              ranges: edit.ranges.map(({ at, before, after }) => ({
+                at,
+                before: toBase64(before),
+                after: toBase64(after),
+              })),
+            });
+            changes.push({ source: null, target, tags: true });
+          } else if (edit.kind === "skip")
+            changes.push({ source: null, target, tags: false, note: TAG_SKIPS[edit.reason] });
+        } finally {
+          await opened.close();
+        }
+      }
       // An album's cover sits beside its tracks, under the name players look for there.
       const cover = media.kind === "music" ? media.release?.coverUrl : undefined;
       if (options.artwork && cover && options.organize !== false && segments.length)
@@ -820,7 +856,7 @@ export async function createPlan(
     .map(([root, { target }]) => [root, target] as const)
     .filter(([root, target]) => key(root) !== key(target))
     .map(([source, target]) => ({ type: "rename", source, target }));
-  if (!operations.length && !renames.length && !errors.length)
+  if (!operations.length && !tagOps.length && !renames.length && !errors.length)
     errors.push("These files already have their proposed names.");
   const rmdirs =
     options.removeEmpty === false || errors.length
@@ -834,7 +870,7 @@ export async function createPlan(
     // Folders first, parents before children, so every move has somewhere to land;
     // emptied source folders after, children before parents; an imported folder takes
     // its new name last, once nothing else needs its old one.
-    operations: [...mkdirs.values(), ...operations, ...rmdirs, ...renames],
+    operations: [...mkdirs.values(), ...operations, ...tagOps, ...rmdirs, ...renames],
     errors,
     issues,
   };

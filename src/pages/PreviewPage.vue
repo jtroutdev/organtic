@@ -39,6 +39,8 @@ function stageOf(item: PreviewItem): Stage | null {
   return item.step < done ? "done" : item.step === done ? "now" : "waiting";
 }
 const STAGE_WORDS: Record<Stage, string> = { done: "Done", now: "Working", waiting: "" };
+/** A group's changes: tags left as they are are said, but are not a change. */
+const changesOf = (items: PreviewItem[]) => items.filter((item) => item.kind !== "tags" || item.note === null);
 /** How many of a group's changes the batch has made. */
 const madeIn = (items: PreviewItem[]) => items.filter((item) => stageOf(item) === "done").length;
 // The page follows the batch: the group whose change is in hand is selected, and that change is
@@ -142,6 +144,8 @@ interface Row {
   /** The name an imported folder had before it took its title's. */
   was?: string;
   item?: PreviewItem;
+  /** A track's tags, said on the track's own line rather than a line of their own. */
+  tags?: PreviewItem;
 }
 /** The selected group's changes as an indented folder tree, folders before their contents. */
 const rows = computed<Row[]>(() => {
@@ -152,7 +156,9 @@ const rows = computed<Row[]>(() => {
   );
   const seen = new Set<string>();
   const out: Row[] = [];
-  const items = [...(group.value?.items ?? [])].sort((a, b) => a.to.localeCompare(b.to));
+  const all = group.value?.items ?? [];
+  const tagsAt = new Map(all.filter((item) => item.kind === "tags").map((item) => [item.to, item]));
+  const items = all.filter((item) => item.kind !== "tags").sort((a, b) => a.to.localeCompare(b.to));
   for (const item of items) {
     const parts = item.to.split("/");
     parts.slice(0, -1).forEach((name, depth) => {
@@ -166,7 +172,7 @@ const rows = computed<Row[]>(() => {
         was: renamed.get(folder),
       });
     });
-    out.push({ depth: parts.length - 1, name: parts.at(-1)!, isNew: false, item });
+    out.push({ depth: parts.length - 1, name: parts.at(-1)!, isNew: false, item, tags: tagsAt.get(item.to) });
   }
   return out;
 });
@@ -178,6 +184,7 @@ const WORDS: Record<BatchOption, [label: string, note: string]> = {
   nfo: ["Write NFO files", "Read by Kodi and Jellyfin, ignored by Plex"],
   removeEmpty: ["Remove empty folders", "Only folders left with nothing in them"],
   artwork: ["Download artwork", "Posters and backdrops in each title's folder, album covers beside their tracks; needs organising into folders"],
+  tags: ["Write album tags", "FLAC and MP3, in place; a file without room is left as it is"],
 };
 const menu = computed(() =>
   BATCH_OPTIONS.map((key) => ({
@@ -200,6 +207,8 @@ const stats = computed(() => {
     [counts.renamed, `${one(counts.renamed, "folder", "folders")} renamed`],
     [counts.removed, `empty ${one(counts.removed, "folder", "folders")} removed`],
     [counts.artwork, one(counts.artwork, "image", "images")],
+    [counts.tags, `${one(counts.tags, "track", "tracks")} tagged`],
+    [counts.untagged, "left untagged"],
     [counts.metadata, "metadata files"],
     [counts.left, `left where ${one(counts.left, "it is", "they are")}`],
   ];
@@ -346,12 +355,12 @@ async function toggle(key: string, box: HTMLInputElement) {
             :tone="hasProblem(item.key) ? 'bad' : 'ok'"
             :note="
               applying
-                ? `${madeIn(item.items)} of ${plural(item.items.length, 'change')} made`
+                ? `${madeIn(item.items)} of ${plural(changesOf(item.items).length, 'change')} made`
                 : hasProblem(item.key)
                   ? 'Needs attention'
-                  : plural(item.items.length, 'change')
+                  : plural(changesOf(item.items).length, 'change')
             "
-            :count="item.items.length"
+            :count="changesOf(item.items).length"
             unit="changes"
             @click="store.previewSelected = item.key"
           >
@@ -445,7 +454,8 @@ async function toggle(key: string, box: HTMLInputElement) {
                       : row.item.kind === "artwork"
                         ? "downloaded when the batch is applied"
                         : "new metadata file"
-                  }}<template v-if="row.item.note"> · {{ row.item.note }}</template
+                  }}<template v-if="row.tags"> · {{ row.tags.note ?? "album tags written" }}</template
+                  ><template v-if="row.item.note"> · {{ row.item.note }}</template
                   ><template v-if="row.item.problem"> · {{ row.item.problem }}</template></span
                 >
               </template>

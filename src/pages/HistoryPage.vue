@@ -78,6 +78,7 @@ const KINDS = {
   mkdir: "new folder",
   rmdir: "removed empty folder",
   download: "downloaded artwork",
+  tag: "album tags written",
 };
 const OUTCOME: Record<ChangeOutcome, [tone: string, label: string]> = {
   done: ["ok", "Done"],

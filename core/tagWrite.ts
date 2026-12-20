@@ -1,0 +1,482 @@
+/**
+ * Writing an album's tags into FLAC and MP3 files, in place. A file is never rewritten or
+ * grown: the new tags go into the space its tags and padding already take, and a file without
+ * that room is left as it is. The result is a list of byte ranges to overwrite, each with the
+ * bytes it held, so applying writes only those bytes and undo puts them back.
+ *
+ * Only the album fields are set: title, artists, album, track and disc numbers, date and the
+ * MusicBrainz IDs. Every other field, artwork included, is kept byte for byte. Anything this
+ * cannot parse exactly is skipped rather than rewritten.
+ */
+import type { Release, ReleaseTrack } from "./music.ts";
+import type { ByteSource } from "./tags.ts";
+
+/** What Organtic writes into a track: the album fields MusicBrainz gave for it. */
+export interface AlbumTags {
+  title: string;
+  artist: string;
+  albumArtist: string;
+  album: string;
+  track: number;
+  trackTotal: number;
+  disc: number;
+  discTotal: number;
+  /** "1997-05-21", as precise as MusicBrainz knows it; null leaves the file's date alone. */
+  date: string | null;
+  releaseId: string;
+  releaseTrackId: string;
+  recordingId: string;
+}
+
+export function albumTagsOf(release: Release, track: ReleaseTrack): AlbumTags {
+  return {
+    title: track.title,
+    artist: track.artist || release.artist,
+    albumArtist: release.artist,
+    album: release.title,
+    track: track.position,
+    trackTotal: release.tracks.filter((other) => other.disc === track.disc).length,
+    disc: track.disc,
+    discTotal: release.discCount,
+    date: release.date ?? (release.year ? String(release.year) : null),
+    releaseId: release.id,
+    releaseTrackId: track.id,
+    recordingId: track.recordingId,
+  };
+}
+
+/** A stretch of the file to overwrite: the bytes there now, and their replacement of the same length. */
+export interface TagRange {
+  at: number;
+  before: Uint8Array;
+  after: Uint8Array;
+}
+
+/** Why a file's tags are left as they are. */
+export type TagSkip = "format" | "room" | "form" | "damaged" | "large" | "linked";
+
+export const TAG_SKIPS: Record<TagSkip, string> = {
+  format: "Tags are written to FLAC and MP3 files only.",
+  room: "Its tags have no room to grow, and the file is not rewritten to make some.",
+  form: "Its tags are in an older or unusual form that is not rewritten.",
+  damaged: "Its tags could not be read in full, so they are left as they are.",
+  large: "Its tags are larger than 16 MB, so they are left as they are.",
+  linked: "It shares its data with another file through a hard link, so its tags are left as they are.",
+};
+
+export type TagEdit =
+  | { kind: "edit"; ranges: TagRange[] }
+  | { kind: "unchanged" }
+  | { kind: "skip"; reason: TagSkip };
+
+/** The most of a file's tag space read or rewritten. */
+const MAX = 16 * 1024 * 1024;
+
+class Skip extends Error {
+  readonly reason: TagSkip;
+  constructor(reason: TagSkip) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+const skip = (reason: TagSkip): never => {
+  throw new Skip(reason);
+};
+
+const encoder = new TextEncoder();
+const utf8Of = (text: string) => encoder.encode(text);
+const utf8 = new TextDecoder("utf-8");
+const latin1 = new TextDecoder("latin1");
+const ascii = (bytes: Uint8Array, start: number, length: number) =>
+  String.fromCharCode(...bytes.subarray(start, start + length));
+const be24 = (b: Uint8Array, at: number) => (b[at]! << 16) | (b[at + 1]! << 8) | b[at + 2]!;
+const be32 = (b: Uint8Array, at: number) => ((b[at]! << 24) | be24(b, at + 1)) >>> 0;
+const le32 = (b: Uint8Array, at: number) =>
+  (b[at]! | (b[at + 1]! << 8) | (b[at + 2]! << 16) | (b[at + 3]! << 24)) >>> 0;
+const le32Bytes = (value: number) => [value & 255, (value >>> 8) & 255, (value >>> 16) & 255, value >>> 24];
+const be32Bytes = (value: number) => [value >>> 24, (value >>> 16) & 255, (value >>> 8) & 255, value & 255];
+const synchsafeBytes = (value: number) => [(value >> 21) & 127, (value >> 14) & 127, (value >> 7) & 127, value & 127];
+
+function synchsafe(b: Uint8Array, at: number): number {
+  if ((b[at]! | b[at + 1]! | b[at + 2]! | b[at + 3]!) & 0x80) skip("damaged");
+  return (b[at]! << 21) | (b[at + 1]! << 14) | (b[at + 2]! << 7) | b[at + 3]!;
+}
+
+function concat(parts: (Uint8Array | number[])[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
+const equal = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i]);
+
+/** Exactly `length` bytes from `at`, or a skip if the file ends first. */
+async function take(source: ByteSource, at: number, length: number): Promise<Uint8Array> {
+  if (length > MAX) skip("large");
+  const bytes = await source.read(at, length);
+  if (bytes.length !== length) skip("damaged");
+  return Uint8Array.from(bytes);
+}
+
+/** The part of `after` that differs from `before`, so only changed bytes are written and kept. */
+function changed(at: number, before: Uint8Array, after: Uint8Array): TagRange | null {
+  let start = 0;
+  while (start < before.length && before[start] === after[start]) start++;
+  if (start === before.length) return null;
+  let end = before.length;
+  while (end > start && before[end - 1] === after[end - 1]) end--;
+  return { at: at + start, before: before.slice(start, end), after: after.slice(start, end) };
+}
+
+// ---- Vorbis comments in FLAC ----
+
+const VORBIS_ALIASES: Record<string, string> = {
+  "ALBUM ARTIST": "ALBUMARTIST",
+  ALBUM_ARTIST: "ALBUMARTIST",
+  TOTALTRACKS: "TRACKTOTAL",
+  TOTALDISCS: "DISCTOTAL",
+};
+
+function vorbisFields(tags: AlbumTags): Map<string, string> {
+  const fields = new Map<string, string>([
+    ["TITLE", tags.title],
+    ["ARTIST", tags.artist],
+    ["ALBUMARTIST", tags.albumArtist],
+    ["ALBUM", tags.album],
+    ["TRACKNUMBER", String(tags.track)],
+    ["TRACKTOTAL", String(tags.trackTotal)],
+    ["DISCNUMBER", String(tags.disc)],
+    ["DISCTOTAL", String(tags.discTotal)],
+  ]);
+  if (tags.date) fields.set("DATE", tags.date);
+  fields.set("MUSICBRAINZ_ALBUMID", tags.releaseId);
+  fields.set("MUSICBRAINZ_RELEASETRACKID", tags.releaseTrackId);
+  fields.set("MUSICBRAINZ_TRACKID", tags.recordingId);
+  return fields;
+}
+
+/** A comment block's vendor and its fields as raw bytes; a skip if it does not parse exactly. */
+function parseVorbis(body: Uint8Array): { vendor: Uint8Array; fields: Uint8Array[] } {
+  if (body.length < 8) skip("damaged");
+  const vendorLength = le32(body, 0);
+  let offset = 4 + vendorLength;
+  if (offset + 4 > body.length) skip("damaged");
+  const vendor = body.subarray(4, offset);
+  const count = le32(body, offset);
+  offset += 4;
+  const fields: Uint8Array[] = [];
+  for (let i = 0; i < count; i++) {
+    if (offset + 4 > body.length) skip("damaged");
+    const length = le32(body, offset);
+    offset += 4;
+    if (offset + length > body.length) skip("damaged");
+    fields.push(body.subarray(offset, offset + length));
+    offset += length;
+  }
+  if (offset !== body.length) skip("form");
+  return { vendor, fields };
+}
+
+/**
+ * The fields with ours set: each of ours takes the place of the first field it replaces, later
+ * copies go, and the rest are added at the end. A field already saying the same is kept as it is.
+ */
+function mergeVorbis(fields: Uint8Array[], ours: Map<string, string>): Uint8Array[] {
+  const out: Uint8Array[] = [];
+  const done = new Set<string>();
+  for (const raw of fields) {
+    const split = raw.indexOf(0x3d);
+    const key = split > 0 ? ascii(raw, 0, split).toUpperCase() : "";
+    const name = VORBIS_ALIASES[key] ?? key;
+    const value = ours.get(name);
+    if (value === undefined) {
+      out.push(raw);
+      continue;
+    }
+    if (done.has(name)) continue;
+    done.add(name);
+    const same = key === name && utf8.decode(raw.subarray(split + 1)) === value;
+    out.push(same ? raw : utf8Of(`${name}=${value}`));
+  }
+  for (const [name, value] of ours) if (!done.has(name)) out.push(utf8Of(`${name}=${value}`));
+  return out;
+}
+
+const vorbisBody = (vendor: Uint8Array, fields: Uint8Array[]) =>
+  concat([le32Bytes(vendor.length), vendor, le32Bytes(fields.length), ...fields.flatMap((f) => [le32Bytes(f.length), f])]);
+
+const blockHead = (type: number, length: number, last: boolean) => [
+  (last ? 0x80 : 0) | type,
+  (length >> 16) & 255,
+  (length >> 8) & 255,
+  length & 255,
+];
+
+interface Block {
+  type: number;
+  /** Where its four-byte header starts. */
+  at: number;
+  length: number;
+}
+
+async function flacEdit(source: ByteSource, start: number, tags: AlbumTags): Promise<TagEdit> {
+  const blocks: Block[] = [];
+  let offset = start + 4;
+  for (let last = false; !last; ) {
+    if (blocks.length >= 128) skip("damaged");
+    const head = await take(source, offset, 4);
+    last = (head[0]! & 0x80) !== 0;
+    const type = head[0]! & 0x7f;
+    const length = be24(head, 1);
+    if (type === 127 || offset + 4 + length > source.size) skip("damaged");
+    blocks.push({ type, at: offset, length });
+    offset += 4 + length;
+  }
+  const end = offset;
+  if (blocks[0]?.type !== 0) skip("damaged");
+  const comments = blocks.filter((block) => block.type === 4);
+  if (comments.length > 1) skip("form");
+  const old = comments[0];
+  const parsed = old
+    ? parseVorbis(await take(source, old.at + 4, old.length))
+    : { vendor: utf8Of("Organtic"), fields: [] };
+  const body = vorbisBody(parsed.vendor, mergeVorbis(parsed.fields, vorbisFields(tags)));
+  if (old && body.length === old.length && equal(body, await take(source, old.at + 4, old.length)))
+    return { kind: "unchanged" };
+
+  // The space that may be rewritten: the comment block and padding, side by side ones joined.
+  const slots: { at: number; length: number }[] = [];
+  for (const block of blocks) {
+    if (block.type !== 4 && block.type !== 1) continue;
+    const previous = slots.at(-1);
+    if (previous && previous.at + previous.length === block.at) previous.length += 4 + block.length;
+    else slots.push({ at: block.at, length: 4 + block.length });
+  }
+  const need = 4 + body.length;
+  // What is left of a slot becomes padding, which needs a header of its own.
+  const fits = (slot: { length: number }) => slot.length === need || slot.length >= need + 4;
+  const home = old && slots.find((slot) => slot.at <= old.at && old.at < slot.at + slot.length);
+  const chosen = body.length <= 0xffffff ? (home && fits(home) ? home : slots.find(fits)) : undefined;
+  if (!chosen) skip("room");
+
+  const ranges: TagRange[] = [];
+  for (const slot of slots) {
+    if (slot !== chosen && slot !== home) continue;
+    const last = slot.at + slot.length === end;
+    const out = new Uint8Array(slot.length);
+    let at = 0;
+    if (slot === chosen) {
+      out.set(blockHead(4, body.length, last && need === slot.length), 0);
+      out.set(body, 4);
+      at = need;
+    }
+    if (at < slot.length) {
+      const padding = slot.length - at - 4;
+      if (padding > 0xffffff) skip("large");
+      out.set(blockHead(1, padding, last), at);
+    }
+    const range = changed(slot.at, await take(source, slot.at, slot.length), out);
+    if (range) ranges.push(range);
+  }
+  return ranges.length ? { kind: "edit", ranges } : { kind: "unchanged" };
+}
+
+// ---- ID3v2.3 and ID3v2.4 ----
+
+const MB_OWNER = "http://musicbrainz.org";
+
+interface Frame {
+  id: string;
+  raw: Uint8Array;
+  flags: number;
+  data: Uint8Array;
+}
+
+// Every UTF-16 unit of a Latin-1 string fits a byte; a surrogate never does.
+function isLatin1(text: string) {
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) > 0xff) return false;
+  return true;
+}
+const latin1Of = (text: string) => Uint8Array.from({ length: text.length }, (_, i) => text.charCodeAt(i));
+const utf16Of = (text: string) => {
+  const out = new Uint8Array(2 + text.length * 2);
+  out.set([0xff, 0xfe]);
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    out[2 + i * 2] = unit & 255;
+    out[3 + i * 2] = unit >> 8;
+  }
+  return out;
+};
+
+/** A text value in an ID3 encoding, with each zero-separated value kept and trailing zeros dropped. */
+function decodeText(encoding: number, bytes: Uint8Array): string {
+  let text: string;
+  if (encoding === 1 || encoding === 2) {
+    const bom = (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff);
+    const little = bom ? bytes[0] === 0xff : encoding === 1;
+    const start = bom ? 2 : 0;
+    text = new TextDecoder(little ? "utf-16le" : "utf-16be").decode(
+      bytes.subarray(start, start + ((bytes.length - start) & ~1)),
+    );
+  } else text = (encoding === 3 ? utf8 : latin1).decode(bytes);
+  return text.replace(/\0+$/, "");
+}
+
+/** Where a value that ends at a zero ends: one zero byte, or two on an even boundary in UTF-16. */
+function zeroAt(bytes: Uint8Array, start: number, wide: boolean): number {
+  if (!wide) {
+    const at = bytes.indexOf(0, start);
+    return at < 0 ? bytes.length : at;
+  }
+  for (let at = start; at + 1 < bytes.length; at += 2) if (bytes[at] === 0 && bytes[at + 1] === 0) return at;
+  return bytes.length;
+}
+
+/** A frame's key, so ours can replace it: the ID, a TXXX's description or a UFID's owner. */
+function frameKey(frame: Frame, major: number): string {
+  if (frame.flags) return frame.id; // compressed, encrypted or grouped: compared by ID only
+  if (frame.id === "TXXX") {
+    const wide = frame.data[0] === 1 || frame.data[0] === 2;
+    const end = zeroAt(frame.data, 1, wide);
+    return `TXXX:${decodeText(frame.data[0]!, frame.data.subarray(1, end)).toLowerCase()}`;
+  }
+  if (frame.id === "UFID") return `UFID:${latin1.decode(frame.data.subarray(0, zeroAt(frame.data, 0, false)))}`;
+  // The date has a frame of its own in each version; the other version's frames give way to it.
+  if (["TDRC", "TYER", "TDAT", "TIME"].includes(frame.id)) return major === 4 && frame.id === "TDRC" ? "TDRC" : major === 3 && frame.id === "TYER" ? "TYER" : "date";
+  return frame.id;
+}
+
+/** A frame's value in words, for telling whether ours already says the same. */
+function frameValue(frame: Frame): string | null {
+  if (frame.flags || !frame.data.length) return null;
+  const encoding = frame.data[0]!;
+  if (frame.id === "TXXX") {
+    const wide = encoding === 1 || encoding === 2;
+    const end = zeroAt(frame.data, 1, wide);
+    return decodeText(encoding, frame.data.subarray(end + (wide ? 2 : 1)));
+  }
+  if (frame.id === "UFID") return latin1.decode(frame.data.subarray(zeroAt(frame.data, 0, false) + 1));
+  if (frame.id.startsWith("T")) return decodeText(encoding, frame.data.subarray(1));
+  return null;
+}
+
+function frameOf(major: number, id: string, data: Uint8Array): Frame {
+  const raw = concat([utf8Of(id), major === 4 ? synchsafeBytes(data.length) : be32Bytes(data.length), [0, 0], data]);
+  return { id, raw, flags: 0, data };
+}
+
+function textFrame(major: number, id: string, value: string): Frame {
+  if (major === 4) return frameOf(major, id, concat([[3], utf8Of(value)]));
+  return frameOf(major, id, isLatin1(value) ? concat([[0], latin1Of(value)]) : concat([[1], utf16Of(value)]));
+}
+
+function userFrame(major: number, description: string, value: string): Frame {
+  if (major === 4) return frameOf(major, "TXXX", concat([[3], utf8Of(description), [0], utf8Of(value)]));
+  if (isLatin1(value)) return frameOf(major, "TXXX", concat([[0], latin1Of(description), [0], latin1Of(value)]));
+  return frameOf(major, "TXXX", concat([[1], utf16Of(description), [0, 0], utf16Of(value)]));
+}
+
+/** Our frames, by the key of the frame each replaces, in the order they are added. */
+function id3Frames(major: number, tags: AlbumTags): Map<string, Frame> {
+  const frames = new Map<string, Frame>([
+    ["TIT2", textFrame(major, "TIT2", tags.title)],
+    ["TPE1", textFrame(major, "TPE1", tags.artist)],
+    ["TPE2", textFrame(major, "TPE2", tags.albumArtist)],
+    ["TALB", textFrame(major, "TALB", tags.album)],
+    ["TRCK", textFrame(major, "TRCK", `${tags.track}/${tags.trackTotal}`)],
+    ["TPOS", textFrame(major, "TPOS", `${tags.disc}/${tags.discTotal}`)],
+  ]);
+  if (tags.date) {
+    const id = major === 4 ? "TDRC" : "TYER";
+    frames.set(id, textFrame(major, id, major === 4 ? tags.date : tags.date.slice(0, 4)));
+  }
+  frames.set("TXXX:musicbrainz album id", userFrame(major, "MusicBrainz Album Id", tags.releaseId));
+  frames.set("TXXX:musicbrainz release track id", userFrame(major, "MusicBrainz Release Track Id", tags.releaseTrackId));
+  frames.set(`UFID:${MB_OWNER}`, frameOf(major, "UFID", concat([latin1Of(MB_OWNER), [0], latin1Of(tags.recordingId)])));
+  return frames;
+}
+
+async function id3Edit(source: ByteSource, tags: AlbumTags): Promise<TagEdit> {
+  const head = await take(source, 0, 10);
+  const major = head[3]!;
+  // ID3v2.2, unsynchronised tags, extended headers and footers are left alone.
+  if ((major !== 3 && major !== 4) || head[4] !== 0 || head[5]! & 0xd0) skip("form");
+  const size = synchsafe(head, 6);
+  if (10 + size > source.size) skip("damaged");
+  const body = await take(source, 10, size);
+
+  const frames: Frame[] = [];
+  let offset = 0;
+  while (offset < body.length && body[offset] !== 0) {
+    if (offset + 10 > body.length) skip("damaged");
+    const id = ascii(body, offset, 4);
+    if (!/^[A-Z0-9]{4}$/.test(id)) skip("damaged");
+    const length = major === 4 ? synchsafe(body, offset + 4) : be32(body, offset + 4);
+    const end = offset + 10 + length;
+    if (end > body.length) skip("damaged");
+    frames.push({ id, raw: body.subarray(offset, end), flags: body[offset + 9]!, data: body.subarray(offset + 10, end) });
+    offset = end;
+  }
+  // Padding is zeros; anything else means the frames were not read as they were written.
+  if (body.subarray(offset).some((byte) => byte !== 0)) skip("damaged");
+
+  const ours = id3Frames(major, tags);
+  const replaced = new Set([...ours.keys(), ...(tags.date ? ["date"] : [])]);
+  const out: Uint8Array[] = [];
+  const done = new Set<string>();
+  for (const frame of frames) {
+    const key = frameKey(frame, major);
+    if (!replaced.has(key)) {
+      out.push(frame.raw);
+      continue;
+    }
+    if (key === "date" || done.has(key)) continue;
+    done.add(key);
+    const mine = ours.get(key)!;
+    out.push(frame.id === mine.id && frameValue(frame) === frameValue(mine) ? frame.raw : mine.raw);
+  }
+  for (const [key, frame] of ours) if (!done.has(key)) out.push(frame.raw);
+
+  const frameBytes = concat(out);
+  if (frameBytes.length > body.length) skip("room");
+  const after = new Uint8Array(body.length);
+  after.set(frameBytes);
+  const range = changed(10, body, after);
+  return range ? { kind: "edit", ranges: [range] } : { kind: "unchanged" };
+}
+
+// ----
+
+/** Bytes as the plan and its record keep them. btoa and atob exist in Node and the browser. */
+export function toBase64(bytes: Uint8Array): string {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+export const fromBase64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+
+/**
+ * How to write an album's tags into a file in place: the byte ranges to overwrite, or that the
+ * file already says this, or why it is left alone. Reads only the tag space; never throws.
+ */
+export async function planTagEdit(source: ByteSource, tags: AlbumTags): Promise<TagEdit> {
+  try {
+    const head = await source.read(0, 12);
+    const id3 = head.length >= 10 && ascii(head, 0, 3) === "ID3";
+    const skipped = id3 ? 10 + synchsafe(head, 6) + (head[5]! & 0x10 ? 10 : 0) : 0;
+    const marker = id3 ? await source.read(skipped, 4) : head.subarray(0, 4);
+    if (marker.length === 4 && ascii(marker, 0, 4) === "fLaC") return await flacEdit(source, skipped, tags);
+    if (ascii(head, 0, 4) === "OggS" || ascii(head, 4, 4) === "ftyp") return { kind: "skip", reason: "format" };
+    if (id3) return await id3Edit(source, tags);
+    // An MPEG audio frame with no ID3v2 tag in front: a tag would have to be inserted.
+    if (head[0] === 0xff && (head[1]! & 0xe0) === 0xe0) return { kind: "skip", reason: "room" };
+    return { kind: "skip", reason: "format" };
+  } catch (error) {
+    return { kind: "skip", reason: error instanceof Skip ? error.reason : "damaged" };
+  }
+}

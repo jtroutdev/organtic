@@ -84,6 +84,7 @@ const WORDS: Record<BatchOption, [label: string, note: string]> = {
   nfo: ["Write NFO metadata files", "Read by Kodi and Jellyfin, ignored by Plex"],
   removeEmpty: ["Remove folders left empty after organising", "A folder that still holds anything is kept"],
   artwork: ["Download posters, backdrops and album covers", "Saved as poster and fanart images in each title's folder, and as cover.jpg beside an album's tracks; existing artwork is never replaced"],
+  tags: ["Write album tags into FLAC and MP3 files", "Album, artists, track and disc numbers, date and MusicBrainz IDs, written into the space the tags already have; a file without room, or sharing its data through a hard link, is left as it is"],
 };
 const toggles = [
   ["skipExtras", "Set samples, trailers and extras aside", "They stay listed under the queue and can be included by hand"],

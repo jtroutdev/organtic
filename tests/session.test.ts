@@ -155,7 +155,7 @@ test("confirming, previewing and applying renames files and keeps the rest of th
 
   const preview = await session.preview();
   assert.equal(preview.blocked, false);
-  assert.deepEqual(preview.counts, { videos: 2, audio: 0, subtitles: 1, metadata: 0, artwork: 0, folders: 3, removed: 0, renamed: 0, left: 2, operations: 6 });
+  assert.deepEqual(preview.counts, { videos: 2, audio: 0, subtitles: 1, metadata: 0, artwork: 0, tags: 0, untagged: 0, folders: 3, removed: 0, renamed: 0, left: 2, operations: 6 });
   assert.deepEqual(preview.newFolders, [
     "Arrival (2016)",
     "Severance (2022)",

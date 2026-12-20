@@ -304,7 +304,7 @@ No credential is bundled. Keys are encrypted with the operating system's keychai
 | **MusicBrainz** | Albums and their track lists | None | Asked about one request a second, as it requires. Core data is CC0; its terms for commercial use are not yet settled for this app. [Web service](https://musicbrainz.org/doc/MusicBrainz_API) |
 | **Cover Art Archive** | Album covers | None | Only when artwork downloads are turned on. Images are served from the Internet Archive. [API](https://musicbrainz.org/doc/Cover_Art_Archive/API) |
 
-Embedded container metadata is not implemented.
+Embedded container metadata is not written into videos. Album tags are written into FLAC and MP3 files when turned on; see [Music](#music).
 
 ### How a search works
 
@@ -400,7 +400,8 @@ Audio files (FLAC, MP3, M4A, Ogg and Opus) are taken from what you add alongside
 - **Naming.** Both presets use `{albumartist}/{album} ({year})/{disc}-{track:00} - {title}`, which gives `Radiohead/OK Computer (1997)/02 - Paranoid Android.flac`; `{disc}` is filled only on an album of more than one disc. The album template's placeholders are `{albumartist}`, `{artist}` (each track's own), `{album}`, `{year}`, `{disc}`, `{track}` and `{title}`, and its file name must include `{track}` and `{title}`.
 - **Folders.** The album artist's folder plays the part a show's folder does: adding an artist's folder does not create a second one inside it, and an added album folder is renamed into its artist's folder as the album's folder.
 - **Cover art.** `cover.jpg`, `folder.jpg` and similar already beside the tracks move with them. With artwork downloads on, an album with a front cover on the Cover Art Archive gets it as `cover.jpg`, unless one is already there.
-- **Not done.** No tags are written, no NFO is written for a track, and audio is not fingerprinted.
+- **Album tags.** With **Write album tags** on in Settings or Preview's options (off by default), each matched FLAC or MP3 track gets the album, album artist, track artist, title, track and disc numbers, date and the MusicBrainz release, track and recording IDs, which is what music servers such as Navidrome group albums by. Every other tag, artwork included, is kept as it is. Tags are written into the space a file's tags already take, padding included: a file is never rewritten or grown to make room, so a track without that room is renamed but keeps its tags, and the preview says so on its line. A track sharing its data with another name through a hard link, as a torrent client seeding it does, keeps its tags too, since writing them would change both. History's undo puts the old tag bytes back, and stops rather than overwrite tags changed since. Ogg, Opus and M4A files are read but not written.
+- **Not done.** No NFO is written for a track, and audio is not fingerprinted.
 
 ## What travels with a video
 
@@ -456,6 +457,7 @@ By default files are organised into Plex folders (`Show (2022)/Season 01/…`, `
 - **Every target is checked.** All targets are checked for existing files and case/Unicode-equivalent names. Duplicate targets and case-only renames are blocked.
 - **Sources are checked again.** Source size and modification time are checked again before execution and before undo. These checks are not content hashes and cannot detect edits that preserve both values.
 - **Moves cannot overwrite.** Files use a hard-link-then-unlink operation to avoid rename's overwrite behavior. On filesystems without hard links (exFAT, FAT, many network shares) the app falls back to checking that the destination is free and then renaming; a file created at the destination in the instant between that check and the rename is the one case this cannot rule out. The fallback is covered by tests that simulate the missing hard-link support; it has not yet been run on real exFAT or SMB volumes.
+- **Tags are edited, never rewritten.** With album tags on, the only change to a file's contents is to its tag bytes, written over the space they and their padding already take: the file keeps its length and is never replaced. Before writing, the file must still be the one previewed, have one name, and hold the very bytes the preview read; otherwise its tags are left alone and the batch goes on. The old bytes are kept in the journal for undo.
 - **Every step is journaled first.** Operations are announced in the journal, and the announcement flushed to disk, before any of them begins: up to 64 at a time, so a long batch is not held up by a flush for every file. An announced operation that never ran is recognised and passed over by undo. Interrupted batches can leave both paths referring to the same file. Recovery recognizes that state.
 - **Undo is cautious.** Undo refuses changed video files, occupied original paths, and changed NFO contents. A move that was started but never made, with the file still at its old name and another program's file at the new one, is passed over: that file is left where it is and undo carries on. This assumes folders are not being concurrently modified by another program; pause other organizers while applying or undoing.
 
@@ -465,7 +467,7 @@ By default files are organised into Plex folders (`Show (2022)/Season 01/…`, `
 - **Journals are plain files.** Journal files in Electron's per-user application data directory contain absolute paths and metadata. They are local and not encrypted. Keep them until you no longer need recovery. The saved queue, `queue.json`, is beside them and holds the paths of the files in the queue.
 - **One drive per group.** Files are never moved across volumes.
 - **Not supported.** Disc structures and embedded container metadata.
-- **Music is rename and organise only.** Tags are read, never written; files that are not tagged and not named after their album or tracks cannot be matched, since audio is not fingerprinted. Formats are FLAC, MP3, M4A, Ogg Vorbis and Opus.
+- **Music tags are written to FLAC and MP3 only, and only where they fit.** A file whose tags have no room to grow is not rewritten to make some, and Ogg, Opus and M4A tags are read but never written. Files that are not tagged and not named after their album or tracks cannot be matched, since audio is not fingerprinted. Formats are FLAC, MP3, M4A, Ogg Vorbis and Opus.
 - **TVmaze specials.** TVmaze gives specials no number, so a show matched there cannot name an `S00` file; the file is reported and left where it is.
 - **Shows named by air date on TVmaze, outside the Plex preset.** TVmaze may list a long-running show as several shows, one per era or host. With the Jellyfin preset or your own templates, a dated file is named by that show's own seasons, `The Daily Show (2023)/Season 02/…`, which Jellyfin could not identify online. Choose the TMDB match where there is one. The Plex preset names such files by date; see [Episodes named by air date](#episodes-named-by-air-date).
 - **Season posters in Kodi.** Kodi did not show the season posters saved beside the episodes in a test.
