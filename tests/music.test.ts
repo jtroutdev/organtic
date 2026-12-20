@@ -1,0 +1,204 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  MUSIC_TEMPLATE,
+  assignTracks,
+  groupAlbums,
+  rankReleases,
+  renderTrack,
+  trackHints,
+  validateMusicTemplate,
+} from "../core/music.ts";
+import type { Release, ReleaseCandidate, ReleaseTrack, TrackFile } from "../core/music.ts";
+
+const ROOT = "/music";
+const file = (id: string, path: string, tags = {}): TrackFile => ({ id, path, hints: trackHints(path, ROOT, tags) });
+
+function release(id: string, tracks: [disc: number, position: number, title: string][], extra: Partial<Release> = {}): Release {
+  const list: ReleaseTrack[] = tracks.map(([disc, position, title], index) => ({
+    id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    recordingId: "",
+    disc,
+    position,
+    title,
+    artist: extra.artist ?? "Artist",
+    lengthMs: null,
+  }));
+  return {
+    id,
+    title: "Album",
+    artist: "Artist",
+    year: 2004,
+    date: "2004",
+    country: "GB",
+    format: "CD",
+    trackCount: list.length,
+    disambiguation: "",
+    sourceUrl: `https://musicbrainz.org/release/${id}`,
+    discCount: new Set(tracks.map(([disc]) => disc)).size,
+    tracks: list,
+    ...extra,
+  };
+}
+
+test("tags win over the path, and the path fills what the tags leave out", () => {
+  const tagged = trackHints("/music/Wrong/Wrong Album/05 Wrong.flac", ROOT, {
+    title: "Right",
+    artist: "Artist",
+    album: "Right Album",
+    track: 2,
+    year: 2001,
+  });
+  assert.deepEqual(
+    [tagged.title, tagged.artist, tagged.album, tagged.track, tagged.year],
+    ["Right", "Artist", "Right Album", 2, 2001],
+  );
+  const bare = trackHints("/music/The Artist/The Album (1999) [FLAC]/CD2/1-07 - The Artist - Seventh Song.flac", ROOT, {});
+  assert.deepEqual(
+    [bare.artist, bare.album, bare.year, bare.disc, bare.track, bare.title, bare.albumFolder],
+    ["The Artist", "The Album", 1999, 2, 7, "Seventh Song", "/music/The Artist/The Album (1999) [FLAC]"],
+  );
+  const named = trackHints("/music/Band - Record [2010]/03. Third.mp3", ROOT, {});
+  assert.deepEqual([named.artist, named.album, named.year, named.track, named.title], ["Band", "Record", 2010, 3, "Third"]);
+  // A title that looks like "Artist - Title" keeps its dash unless the left side is a known artist.
+  assert.equal(trackHints("/music/Band - Record/01 - Love - Live.mp3", ROOT, {}).title, "Love - Live");
+});
+
+test("folders above the import are not read for an artist or album", () => {
+  const hints = trackHints("/home/me/Downloads/01 Song.mp3", "/home/me/Downloads", {});
+  assert.equal(hints.artist, null);
+  assert.equal(hints.album, "Downloads");
+  const album = trackHints("/srv/Artist/Album/01 Song.mp3", "/srv/Artist/Album", {});
+  assert.deepEqual([album.artist, album.album], [null, "Album"]);
+});
+
+test("an album artist keeps an album's discs together; without one a folder does", () => {
+  const groups = groupAlbums([
+    file("a1", "/music/Artist/Album/CD1/01 One.flac", { albumArtist: "Artist", album: "Album" }),
+    file("a2", "/music/Artist/Album/CD2/01 Two.flac", { albumArtist: "Artist", album: "Album" }),
+    // A compilation with no album artist: one album, not one per track artist.
+    file("c1", "/music/Hits/01 A.mp3", { artist: "Singer A", album: "Hits" }),
+    file("c2", "/music/Hits/02 B.mp3", { artist: "Singer B", album: "Hits" }),
+    // The same album name in another folder is another album.
+    file("d1", "/music/Other/Hits/01 C.mp3", { artist: "Singer C", album: "Hits" }),
+  ]);
+  assert.deepEqual(
+    groups.map((group) => [group.artist, group.album, group.fileIds]),
+    [
+      ["Artist", "Album", ["a1", "a2"]],
+      ["Singer C", "Hits", ["d1"]],
+      ["Various Artists", "Hits", ["c1", "c2"]],
+    ],
+  );
+});
+
+test("a group names its release only when every file agrees on it", () => {
+  const id = "0a9c3b6e-1c2d-4e5f-8a7b-123456789abc";
+  const [agreed] = groupAlbums([
+    file("1", "/music/A/01 x.flac", { albumArtist: "A", album: "B", releaseId: id }),
+    file("2", "/music/A/02 y.flac", { albumArtist: "A", album: "B", releaseId: id }),
+  ]);
+  assert.equal(agreed?.releaseId, id);
+  const [mixed] = groupAlbums([
+    file("1", "/music/A/01 x.flac", { albumArtist: "A", album: "B", releaseId: id }),
+    file("2", "/music/A/02 y.flac", { albumArtist: "A", album: "B" }),
+  ]);
+  assert.equal(mixed?.releaseId, null);
+});
+
+const candidate = (id: string, title: string, artist: string, trackCount: number, year: number | null = 2004): ReleaseCandidate => ({
+  id,
+  title,
+  artist,
+  year,
+  date: year ? String(year) : null,
+  country: null,
+  format: "CD",
+  trackCount,
+  disambiguation: "",
+  sourceUrl: "",
+});
+
+test("editions rank by track count, and only an exact count is a confident match", () => {
+  const wanted = { album: "Album", artist: "Artist", year: 2004, tracks: 12 };
+  const { ranked, confident } = rankReleases(wanted, [
+    candidate("deluxe", "Album", "Artist", 16),
+    candidate("standard", "Album", "Artist", 12),
+    candidate("other", "Album Two", "Someone", 12),
+  ]);
+  assert.deepEqual(ranked.map((item) => item.candidate.id), ["standard", "deluxe", "other"]);
+  assert.equal(ranked[0]?.fit, "Exact title, 12 of 12 tracks");
+  assert.equal(confident, true);
+  assert.equal(rankReleases({ ...wanted, tracks: 11 }, [candidate("standard", "Album", "Artist", 12)]).confident, false);
+  assert.equal(rankReleases(wanted, [candidate("x", "Albun", "Artist", 12), candidate("y", "Albums", "Artist", 12)]).confident, false);
+});
+
+test("files are placed by number and title, then title, then number, and the rest say why not", () => {
+  const album = release("r", [
+    [1, 1, "Intro"],
+    [1, 2, "Song"],
+    [1, 3, "Song"],
+    [1, 4, "Ballad"],
+    [1, 5, "Outro"],
+  ]);
+  const files = [
+    // Numbered differently on another edition: the title places it.
+    file("ballad", "/music/A/Album/02 Ballad.flac"),
+    // Two tracks share a name; the number tells them apart.
+    file("song3", "/music/A/Album/03 Song.flac"),
+    file("song2", "/music/A/Album/02 Song.flac"),
+    // A title nothing fits, with a number that is free.
+    file("mystery", "/music/A/Album/05 Untitled.flac"),
+    file("dupe", "/music/A/Album/05 Something Else.flac"),
+    file("lost", "/music/A/Album/Bonus.flac"),
+  ];
+  const placed = assignTracks(files, album);
+  const where = (id: string) => {
+    const result = placed.get(id)!;
+    return "track" in result ? result.track.position : result.error;
+  };
+  assert.equal(where("ballad"), 4);
+  assert.equal(where("song2"), 2);
+  assert.equal(where("song3"), 3);
+  assert.equal(where("mystery"), 5);
+  assert.equal(where("dupe"), "Another file is already track 5.");
+  assert.match(String(where("lost")), /No track of this release fits/);
+});
+
+test("on a multi-disc release a number with no disc counts only when it is unique", () => {
+  const album = release("r", [
+    [1, 1, "One"],
+    [1, 2, "Two"],
+    [2, 1, "Three"],
+  ]);
+  const placed = assignTracks([file("x", "/music/A/Album/02 Untitled.flac"), file("y", "/music/A/Album/01 Untitled.flac")], album);
+  assert.equal((placed.get("x") as { track: ReleaseTrack }).track.title, "Two");
+  assert.match((placed.get("y") as { error: string }).error, /No track/);
+});
+
+test("track names: disc only on a multi-disc album, empty brackets and slashes handled", () => {
+  const single = release("r", [[1, 3, "AC/DC Tribute"]], { year: null });
+  assert.deepEqual(renderTrack(MUSIC_TEMPLATE, single, single.tracks[0]!), ["Artist", "Album", "03 - AC DC Tribute"]);
+  const double = release("r", [
+    [1, 1, "One"],
+    [2, 4, "Four"],
+  ]);
+  assert.deepEqual(renderTrack(MUSIC_TEMPLATE, double, double.tracks[1]!), ["Artist", "Album (2004)", "2-04 - Four"]);
+  const compilation = release("r", [[1, 1, "Song"]], { artist: "Various Artists" });
+  compilation.tracks[0]!.artist = "Singer";
+  assert.deepEqual(renderTrack("{albumartist}/{album}/{track:00} {artist} - {title}", compilation, compilation.tracks[0]!), [
+    "Various Artists",
+    "Album",
+    "01 Singer - Song",
+  ]);
+});
+
+test("a music template needs the track number and title in its filename", () => {
+  assert.deepEqual(validateMusicTemplate(MUSIC_TEMPLATE), []);
+  assert.deepEqual(validateMusicTemplate("{album}/{title}"), ["The filename must include {track}."]);
+  assert.deepEqual(validateMusicTemplate("{album}/{track} {season}"), [
+    "Unknown placeholder {season}.",
+    "The filename must include {title}.",
+  ]);
+  assert.throws(() => renderTrack("{title}", release("r", [[1, 1, "x"]]), release("r", [[1, 1, "x"]]).tracks[0]!), /\{track\}/);
+});

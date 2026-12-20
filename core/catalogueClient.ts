@@ -9,12 +9,14 @@ type Params = Record<string, string | number | boolean | null | undefined>;
 /**
  * How fast each source may be asked. TVmaze publishes 20 calls in 10 seconds, and TMDB says to
  * stay around 40 a second. Kitsu and TVDB publish no limit, so they are held to TVmaze's.
+ * MusicBrainz allows one a second on average from each address.
  */
 export const LIMITS: Record<string, Limit> = {
   "api.themoviedb.org": { calls: 40, per: 1000 },
   "api.tvmaze.com": { calls: 20, per: 10000 },
   "kitsu.io": { calls: 20, per: 10000 },
   "api4.thetvdb.com": { calls: 20, per: 10000 },
+  "musicbrainz.org": { calls: 1, per: 1000 },
 };
 
 /**
@@ -28,7 +30,7 @@ export const identifier = (value: unknown): number | undefined =>
  * Whether a request failed because the server redirected it. Requests refuse redirects, so a
  * source that moves its API shows up here, and is reported as that rather than as being offline.
  */
-function refusedRedirect(error: unknown): boolean {
+export function refusedRedirect(error: unknown): boolean {
   const cause = error instanceof Error ? error.cause : undefined;
   return cause instanceof Error && /redirect/i.test(cause.message);
 }
@@ -121,6 +123,10 @@ export class CatalogueClient {
   async wait(host: string) {
     const turn = this.throttle.take(host, this.controller.signal);
     if (turn) await turn;
+  }
+  /** Holds back every request to a host for a while, for a source that said it is busy. */
+  pause(host: string, ms: number) {
+    this.throttle.pause(host, ms);
   }
   /** One request, past the rate limit, for a source that does not answer in this shape. */
   send(url: URL, init: RequestInit) {

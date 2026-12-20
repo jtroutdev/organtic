@@ -13,6 +13,8 @@ export const VIDEO_EXTENSIONS = [
   "mpg",
   "mpeg",
 ];
+/** Audio formats whose tags `core/tags.ts` reads. */
+export const AUDIO_EXTENSIONS = ["flac", "mp3", "m4a", "ogg", "oga", "opus"];
 export const SUBTITLE_EXTENSIONS = ["srt", "ass", "ssa", "vtt", "sub", "idx"];
 
 // Language names and ISO 639-2 codes, as releases spell them, to the two-letter codes

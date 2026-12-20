@@ -1,0 +1,204 @@
+import { CatalogueClient, refusedRedirect } from "./catalogueClient.ts";
+import { readJsonLimited, ReplyTooLarge } from "./http.ts";
+import type { Release, ReleaseCandidate, ReleaseTrack } from "./music.ts";
+
+export const MUSICBRAINZ_HOST = "musicbrainz.org";
+const BASE = `https://${MUSICBRAINZ_HOST}/ws/2/`;
+/**
+ * MusicBrainz asks every application to name itself, its version and a way to reach its
+ * maintainers, and slows down requests that do not.
+ */
+const USER_AGENT = "Organtic/0.1 ( https://github.com/jtroutdev/organtic )";
+const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** How many times a request answered with 503, MusicBrainz's word for too fast, is tried. */
+const ATTEMPTS = 3;
+
+/** A MusicBrainz ID, checked before it goes into an address; undefined if it is not one. */
+export const releaseId = (value: unknown): string | undefined =>
+  typeof value === "string" && MBID.test(value) ? value : undefined;
+
+// Only the fields this app reads from MusicBrainz's responses.
+interface ArtistCredit {
+  name?: string;
+  joinphrase?: string;
+}
+interface MbMedium {
+  position?: number;
+  format?: string | null;
+  "track-count"?: number;
+  tracks?: MbTrack[];
+}
+interface MbTrack {
+  id?: string;
+  position?: number;
+  title?: string;
+  length?: number | null;
+  "artist-credit"?: ArtistCredit[];
+  recording?: { id?: string; length?: number | null };
+}
+interface MbRelease {
+  id?: string;
+  title?: string;
+  date?: string;
+  country?: string | null;
+  disambiguation?: string;
+  "track-count"?: number;
+  "artist-credit"?: ArtistCredit[];
+  media?: MbMedium[];
+}
+
+const text = (value: unknown) => (typeof value === "string" ? value.trim().slice(0, 500) : "");
+const whole = (value: unknown, max: number) =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= max ? value : undefined;
+
+/** An artist credit as it reads: "Artist A feat. Artist B". */
+const creditOf = (credits: ArtistCredit[] | undefined) =>
+  Array.isArray(credits) ? credits.map((credit) => `${text(credit.name)}${credit.joinphrase ?? ""}`).join("").trim() : "";
+
+/** "CD", "2×CD", "CD + DVD"; formats MusicBrainz does not know are "Unknown medium". */
+function formatOf(media: MbMedium[] | undefined): string {
+  const counts = new Map<string, number>();
+  for (const medium of Array.isArray(media) ? media : []) {
+    const format = text(medium.format) || "Unknown medium";
+    counts.set(format, (counts.get(format) ?? 0) + 1);
+  }
+  return [...counts].map(([format, count]) => (count > 1 ? `${count}×${format}` : format)).join(" + ");
+}
+
+/** A value Lucene reads as one quoted phrase, whatever it holds. */
+const phrase = (value: string) => `"${value.replace(/[\\"]/g, "\\$&")}"`;
+
+function candidateOf(release: MbRelease): ReleaseCandidate | undefined {
+  const id = releaseId(release.id);
+  const title = text(release.title);
+  if (!id || !title) return undefined;
+  const date = /^\d{4}(?:-\d{2}){0,2}$/.test(release.date ?? "") ? release.date! : null;
+  const media = Array.isArray(release.media) ? release.media : [];
+  const trackCount =
+    whole(release["track-count"], 9999) ??
+    media.reduce((sum, medium) => sum + (whole(medium["track-count"], 999) ?? 0), 0);
+  return {
+    id,
+    title,
+    artist: creditOf(release["artist-credit"]),
+    year: date ? Number(date.slice(0, 4)) : null,
+    date,
+    country: text(release.country) || null,
+    format: formatOf(media),
+    trackCount,
+    disambiguation: text(release.disambiguation),
+    sourceUrl: `https://${MUSICBRAINZ_HOST}/release/${id}`,
+  };
+}
+
+/**
+ * MusicBrainz: releases searched by album and artist, and a release looked up with its track
+ * list. Requests go through the shared client's rate limit and answer cache.
+ */
+export class MusicBrainzSource {
+  private client: CatalogueClient;
+
+  constructor(client: CatalogueClient) {
+    this.client = client;
+  }
+
+  private async request<T>(route: string, params: Record<string, string>): Promise<T> {
+    const url = new URL(route, BASE);
+    if (url.origin !== new URL(BASE).origin || !url.pathname.startsWith(new URL(BASE).pathname))
+      throw new Error("That address is not part of MusicBrainz.");
+    for (const [key, value] of Object.entries({ ...params, fmt: "json" })) url.searchParams.set(key, value);
+    const cached = this.client.cached<T>(url.href);
+    if (cached !== undefined) return structuredClone(cached);
+    for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+      let response: Response;
+      try {
+        await this.client.wait(url.hostname);
+        response = await this.client.send(url, {
+          headers: { Accept: "application/json", "User-Agent": USER_AGENT },
+          signal: AbortSignal.any([AbortSignal.timeout(15000), this.client.signal]),
+          redirect: "error",
+        });
+      } catch (error) {
+        throw new Error(
+          refusedRedirect(error)
+            ? `${url.hostname} answered with a move to another address, which Organtic does not follow. An update to Organtic is needed.`
+            : "Could not reach MusicBrainz. Check your connection and try again.",
+        );
+      }
+      if ((response.status === 503 || response.status === 429) && attempt < ATTEMPTS - 1) {
+        await response.body?.cancel();
+        // Too fast: every request to MusicBrainz waits, and longer each time.
+        this.client.pause(url.hostname, 2000 * 2 ** attempt);
+        continue;
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error(
+          response.status === 404
+            ? "MusicBrainz has no release with that ID."
+            : response.status === 503 || response.status === 429
+              ? "MusicBrainz is busy. Wait a moment and try again."
+              : `MusicBrainz returned HTTP ${response.status}. Try again later.`,
+        );
+      }
+      let data: unknown;
+      try {
+        data = await readJsonLimited(response, url.hostname);
+      } catch (error) {
+        if (error instanceof ReplyTooLarge) throw error;
+        throw new Error("MusicBrainz returned invalid data.");
+      }
+      if (!data || typeof data !== "object") throw new Error("MusicBrainz returned invalid data.");
+      this.client.remember(url.href, data);
+      return structuredClone(data) as T;
+    }
+    throw new Error("MusicBrainz is busy. Wait a moment and try again.");
+  }
+
+  /** Releases that could be the album, in MusicBrainz's order of relevance. */
+  async search(input: { album: string; artist?: string | null }): Promise<ReleaseCandidate[]> {
+    const album = text(input.album);
+    if (!album) return [];
+    const artist = text(input.artist);
+    const query = [`release:${phrase(album)}`, artist ? `artist:${phrase(artist)}` : ""].filter(Boolean).join(" AND ");
+    const data = await this.request<{ releases?: MbRelease[] }>("release/", { query, limit: "25" });
+    const releases = Array.isArray(data.releases) ? data.releases : [];
+    return releases.flatMap((release) => candidateOf(release) ?? []);
+  }
+
+  /** One release with every track of every medium, in order. */
+  async release(id: string): Promise<Release> {
+    const checked = releaseId(id);
+    if (!checked) throw new Error("That is not a MusicBrainz release ID.");
+    const data = await this.request<MbRelease>(`release/${checked}`, { inc: "recordings artist-credits" });
+    const candidate = candidateOf(data);
+    if (!candidate || candidate.id !== checked) throw new Error("MusicBrainz returned invalid data.");
+    const media = (Array.isArray(data.media) ? data.media : []).filter((medium) => Array.isArray(medium.tracks));
+    const tracks: ReleaseTrack[] = media.flatMap((medium, index) => {
+      const disc = whole(medium.position, 99) ?? index + 1;
+      return (medium.tracks ?? []).flatMap((track) => {
+        const id = releaseId(track.id);
+        const position = whole(track.position, 999);
+        const title = text(track.title);
+        if (!id || !position || !title) return [];
+        return [
+          {
+            id,
+            recordingId: releaseId(track.recording?.id) ?? "",
+            disc,
+            position,
+            title,
+            artist: creditOf(track["artist-credit"]) || candidate.artist,
+            lengthMs: whole(track.length ?? track.recording?.length, 24 * 3600 * 1000) ?? null,
+          },
+        ];
+      });
+    });
+    return {
+      ...candidate,
+      trackCount: tracks.length,
+      discCount: new Set(tracks.map((track) => track.disc)).size,
+      tracks,
+    };
+  }
+}

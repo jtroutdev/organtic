@@ -47,8 +47,6 @@ export const PLACEHOLDERS = [
 type Placeholder = (typeof PLACEHOLDERS)[number];
 
 const TOKEN = /\{([a-zA-Z]+)(?::(0+))?\}/g;
-const isPlaceholder = (name: string): name is Placeholder =>
-  (PLACEHOLDERS as readonly string[]).includes(name);
 
 export function safeName(value: unknown): string {
   let name = String(value)
@@ -71,11 +69,12 @@ export function safeName(value: unknown): string {
   return name;
 }
 
-/** Problems that would make a template unsafe or ambiguous; empty when it is usable. */
-export function validateTemplate(template: string, kind: MediaKind): string[] {
+/**
+ * What is wrong with a template's shape whatever it names: separators, depth, empty segments
+ * and placeholders it does not know. Film, TV and music templates share these rules.
+ */
+export function templateShapeErrors(template: string, known: readonly string[]): string[] {
   const errors: string[] = [];
-  if (typeof template !== "string" || !template.trim() || template.length > 500)
-    return ["Enter a naming template."];
   if (template.includes("\\"))
     errors.push('Use "/" to separate folders, not a backslash.');
   const segments = template.split("/");
@@ -83,8 +82,33 @@ export function validateTemplate(template: string, kind: MediaKind): string[] {
   if (segments.some((segment) => !segment.trim() || /^\.+$/.test(segment.trim())))
     errors.push("Folder and file names cannot be empty or made only of dots.");
   for (const [, name = ""] of template.matchAll(TOKEN))
-    if (!isPlaceholder(name)) errors.push(`Unknown placeholder {${name}}.`);
-  const filename = segments.at(-1) ?? "";
+    if (!known.includes(name)) errors.push(`Unknown placeholder {${name}}.`);
+  return errors;
+}
+
+/**
+ * One segment of a template with its placeholders filled in by `value`, made safe as a name.
+ * Brackets, ID tags and separators that a missing value left empty are dropped with it.
+ */
+export function fillSegment(segment: string, value: (name: string, zeros?: string) => string): string {
+  return safeName(
+    segment
+      .replace(TOKEN, (_whole, name: string, zeros?: string) => value(name, zeros))
+      // Brackets and ID tags left empty by a missing value.
+      .replace(/\(\s*\)|\[[a-z]*-?\s*\]|\{[a-z]*-?\s*\}/gi, "")
+      .replace(/\s+/g, " ")
+      // A missing value between two separators leaves " - - "; make it one.
+      .replace(/(?: -)+ - /g, " - ")
+      .replace(/^[\s-]+|[\s-]+$/g, ""),
+  );
+}
+
+/** Problems that would make a template unsafe or ambiguous; empty when it is usable. */
+export function validateTemplate(template: string, kind: MediaKind): string[] {
+  if (typeof template !== "string" || !template.trim() || template.length > 500)
+    return ["Enter a naming template."];
+  const errors = templateShapeErrors(template, PLACEHOLDERS);
+  const filename = template.split("/").at(-1) ?? "";
   const has = (name: Placeholder) =>
     new RegExp(`\\{${name}(?::0+)?\\}`).test(filename);
   // An episode is identified by its numbers or, for a show named by date, by the day it aired.
@@ -161,20 +185,9 @@ export function renderTemplate(template: string, media: MediaLike): string[] {
     imdbid: () => ids.imdb,
   };
   // Split before substituting so a "/" inside a title cannot create a folder.
-  return template.split("/").map((segment) =>
-    safeName(
-      segment
-        .replace(TOKEN, (_whole, name: Placeholder, zeros?: string) =>
-          values[name](zeros),
-        )
-        // Brackets and ID tags left empty by a missing value.
-        .replace(/\(\s*\)|\[[a-z]*-?\s*\]|\{[a-z]*-?\s*\}/gi, "")
-        .replace(/\s+/g, " ")
-        // A missing value between two separators leaves " - - "; make it one.
-        .replace(/(?: -)+ - /g, " - ")
-        .replace(/^[\s-]+|[\s-]+$/g, ""),
-    ),
-  );
+  return template
+    .split("/")
+    .map((segment) => fillSegment(segment, (name, zeros) => values[name as Placeholder](zeros)));
 }
 
 /**

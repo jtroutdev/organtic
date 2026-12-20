@@ -9,6 +9,7 @@ Original application code is covered by [LICENSE](LICENSE). Third-party librarie
 - [TheTVDB](#thetvdb)
 - [Kitsu](#kitsu)
 - [Anime mapping lists](#anime-mapping-lists)
+- [MusicBrainz](#musicbrainz)
 - [Fonts](#fonts)
 - [Dependencies](#dependencies)
 
@@ -58,6 +59,20 @@ Terms, as found on 7 October 2026 and checked again on 12 October 2026:
 - **Fribb/anime-lists** states no license of its own. Its README says it is generated from Anime-Lists/anime-lists and from [anime-offline-database](https://github.com/cedya77/anime-offline-database), which is published under the Open Database License 1.0 (attribution, and share-alike for a redistributed database). Data derived from it carries those terms whatever the Fribb repository itself states. That repository continues the original by [manami-project](https://github.com/manami-project/anime-offline-database), archived in July 2026, and asks that attribution name both. This notice is that attribution: the mappings include data from anime-offline-database by cedya77 and manami-project, under the ODbL 1.0.
 
 This has not been confirmed with either maintainer, and no one from this project has contacted them. For that reason the setting that downloads the lists, "Place Kitsu matches in their TMDB or TVDB season", is off by default. Do not bundle either list.
+
+## MusicBrainz
+
+Album and track data for music comes from [MusicBrainz](https://musicbrainz.org), through its web service at `https://musicbrainz.org/ws/2/`. No key is needed and none is included. This project is not affiliated with or endorsed by the MetaBrainz Foundation.
+
+As read on 19 December 2026:
+
+- The web service allows one request a second on average from each address and declines requests past that with HTTP 503. The app holds itself to one a second, and a 503 pauses it.
+- Every request must carry a User-Agent naming the application, its version and a way to contact its maintainers, by URL or email. The app sends `Organtic/0.1 ( https://github.com/jtroutdev/organtic )`.
+- Core data is released under CC0. Supplementary data is under CC BY-NC-SA 3.0, which requires credit; which fields count as supplementary is listed on MusicBrainz's database page, which has not been read for this.
+- Non-commercial use of the web service is free; commercial use is pointed to MetaBrainz's commercial plans. **This is not settled** for this project: the pages do not define non-commercial, which bears on any paid or donation-supported distribution, as TMDB's terms do.
+- No limit on keeping returned data was found. The app keeps answers in memory for an hour, as it does for every source.
+
+Music is not yet reachable from the app; these terms apply once it is.
 
 ## Fonts
 
