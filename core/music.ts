@@ -1,0 +1,400 @@
+/**
+ * Music: what a track's tags and path say, how tracks are grouped into albums, how MusicBrainz
+ * releases are ranked against an album, which track of a release each file is, and the names
+ * tracks are given. Like `core/plan.ts` it imports nothing from Node, so the browser preview can
+ * use it too.
+ */
+import { fillSegment, templateShapeErrors } from "./naming.ts";
+import { normalizeTitle, titleSimilarity } from "./parse.ts";
+import type { AudioTags } from "./tags.ts";
+
+/** What one audio file says about itself: its tags first, then its folders and name. */
+export interface TrackHints {
+  title: string;
+  artist: string | null;
+  albumArtist: string | null;
+  album: string | null;
+  disc: number | null;
+  track: number | null;
+  /** How many tracks and discs the album has, when the tags say. */
+  trackTotal: number | null;
+  discTotal: number | null;
+  year: number | null;
+  /** The MusicBrainz release a tagger already matched the file to. */
+  releaseId: string | null;
+  durationMs: number | null;
+  /** The folder that holds the album: the file's own, or the one above a disc folder. */
+  albumFolder: string;
+}
+
+export interface TrackFile {
+  id: string;
+  path: string;
+  hints: TrackHints;
+}
+
+/** Tracks that should share one match: the files of one album. */
+export interface AlbumGroup {
+  key: string;
+  album: string;
+  /** The album artist, or the one artist every track shares; "Various Artists" when they differ. */
+  artist: string | null;
+  year: number | null;
+  /** Set when every file names the same MusicBrainz release. */
+  releaseId: string | null;
+  fileIds: string[];
+}
+
+/** A MusicBrainz release as a search returns it. */
+export interface ReleaseCandidate {
+  /** The release's MusicBrainz ID, a UUID. */
+  id: string;
+  title: string;
+  artist: string;
+  year: number | null;
+  /** "2004-05-17", as precise as MusicBrainz knows it. */
+  date: string | null;
+  country: string | null;
+  /** The media in words: "CD", "2×CD", "CD + DVD", "Digital Media". */
+  format: string;
+  trackCount: number;
+  /** MusicBrainz's note telling apart releases of the same name, such as "deluxe edition". */
+  disambiguation: string;
+  sourceUrl: string;
+}
+
+export interface ReleaseTrack {
+  /** The track's MusicBrainz ID. */
+  id: string;
+  recordingId: string;
+  disc: number;
+  position: number;
+  title: string;
+  artist: string;
+  lengthMs: number | null;
+}
+
+/** A release with its track list, as a lookup returns it. */
+export interface Release extends ReleaseCandidate {
+  discCount: number;
+  tracks: ReleaseTrack[];
+}
+
+export interface RankedRelease {
+  candidate: ReleaseCandidate;
+  score: number;
+  fit: string;
+}
+
+const DISC_FOLDER = /^(?:cd|dis[ck])\s*[-_.]?\s*(\d{1,2})\b/i;
+const VARIOUS = "Various Artists";
+
+const segmentsOf = (path: string) => path.split(/[\\/]+/).filter(Boolean);
+const folderOf = (path: string) => path.replace(/[\\/]?[^\\/]*$/, "");
+const stemOf = (name: string) => name.replace(/\.[^.]+$/, "");
+const tidy = (text: string) =>
+  text
+    .replace(/_/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** An album folder's name: "Artist - Album (2004)", "Album [2004]", "2004 - Album". */
+function albumFolderHints(name: string): { artist?: string; album?: string; year?: number } {
+  // Format tags such as "[FLAC]" go; an edition such as "(Deluxe Edition)" is left for the search to weigh.
+  let rest = tidy(name)
+    .replace(/\s*\[(?:flac|mp3|aac|alac|ogg|opus|web|cd|vinyl|\d+ ?kbps|24.?bit[^\]]*)\]\s*/gi, " ")
+    .trim();
+  let year: number | undefined;
+  const trailing = /\s*[([](\d{4})[)\]]\s*$/.exec(rest);
+  const leading = /^[([]?(\d{4})[)\]]?\s*-?\s+/.exec(rest);
+  const found = trailing ?? leading;
+  if (found && Number(found[1]) >= 1900 && Number(found[1]) <= 2999) {
+    year = Number(found[1]);
+    rest = trailing ? rest.slice(0, trailing.index) : rest.slice(found[0].length);
+  }
+  const split = /^(.+?) - (.+)$/.exec(rest);
+  if (split) return { artist: split[1]!.trim(), album: split[2]!.trim(), year };
+  return { album: rest || undefined, year };
+}
+
+/**
+ * What a file's name says: "01 - Title", "01. Title", "1-03 Title" (disc and track), with an
+ * artist in front of the title dropped when it is the album's artist.
+ */
+function fileNameHints(stem: string, artists: (string | null | undefined)[]) {
+  const name = tidy(stem);
+  let disc: number | undefined;
+  let track: number | undefined;
+  let title = name;
+  const discTrack = /^(\d{1,2})[-.](\d{1,3})(?:\s*[-.)]\s*|\s+)(.+)$/.exec(name);
+  const plain = /^(\d{1,3})(?:\s*[-.)]\s*|\s+)(.+)$/.exec(name);
+  if (discTrack && Number(discTrack[1]) <= 20) {
+    disc = Number(discTrack[1]);
+    track = Number(discTrack[2]);
+    title = discTrack[3]!;
+  } else if (plain) {
+    track = Number(plain[1]);
+    title = plain[2]!;
+  }
+  const split = /^(.+?) - (.+)$/.exec(title);
+  const known = artists.filter(Boolean).map((artist) => normalizeTitle(artist!));
+  if (split && known.includes(normalizeTitle(split[1]!))) title = split[2]!;
+  return { disc, track: track && track <= 999 ? track : undefined, title: title.trim() };
+}
+
+/**
+ * Everything a file says about the track it holds. Tags win over the path; the path fills what
+ * the tags leave out. Folders above the import's own folder are never read, since they say
+ * nothing about what was imported.
+ */
+export function trackHints(path: string, root: string, tags: AudioTags): TrackHints {
+  const rootSegments = segmentsOf(root);
+  const segments = segmentsOf(path);
+  // The import's own folder counts, so importing one album folder still reads its name.
+  const inside = segments.slice(Math.max(0, rootSegments.length - 1));
+  const fileName = inside.pop() ?? "";
+  let albumFolder = folderOf(path);
+  let folderDisc: number | undefined;
+  const parent = inside.at(-1);
+  if (parent && DISC_FOLDER.test(parent)) {
+    folderDisc = Number(DISC_FOLDER.exec(parent)![1]);
+    inside.pop();
+    albumFolder = folderOf(albumFolder);
+  }
+  const fromFolder = inside.length ? albumFolderHints(inside.at(-1)!) : {};
+  const artistFolder = inside.length > 1 ? tidy(inside.at(-2)!) : undefined;
+  const artist = tags.artist ?? fromFolder.artist ?? artistFolder ?? null;
+  const albumArtist = tags.albumArtist ?? null;
+  const fromName = fileNameHints(stemOf(fileName), [artist, albumArtist, fromFolder.artist, artistFolder]);
+  return {
+    title: tags.title ?? fromName.title,
+    artist,
+    albumArtist,
+    album: tags.album ?? fromFolder.album ?? null,
+    disc: tags.disc ?? folderDisc ?? fromName.disc ?? null,
+    track: tags.track ?? fromName.track ?? null,
+    trackTotal: tags.trackTotal ?? null,
+    discTotal: tags.discTotal ?? null,
+    year: tags.year ?? fromFolder.year ?? null,
+    releaseId: tags.releaseId ?? null,
+    durationMs: tags.durationMs ?? null,
+    albumFolder,
+  };
+}
+
+/**
+ * Collects tracks into albums. With an album artist, an album is that artist's album wherever
+ * its discs sit. Without one, an album is its name within one folder: grouping by each track's
+ * own artist would split a compilation into as many albums as it has artists, which is the very
+ * thing a media server shows wrongly.
+ */
+export function groupAlbums(files: TrackFile[]): AlbumGroup[] {
+  const groups = new Map<string, { group: AlbumGroup; artists: Set<string>; releases: Set<string | null> }>();
+  for (const { id, hints } of files) {
+    const album = hints.album ? normalizeTitle(hints.album) : "";
+    const key = !album
+      ? `album:?:${id}`
+      : hints.albumArtist
+        ? `album:${normalizeTitle(hints.albumArtist)}:${album}`
+        : `album:@${hints.albumFolder}:${album}`;
+    let entry = groups.get(key);
+    if (!entry) {
+      entry = {
+        group: {
+          key,
+          album: hints.album ?? hints.title,
+          artist: hints.albumArtist,
+          year: hints.year,
+          releaseId: null,
+          fileIds: [],
+        },
+        artists: new Set(),
+        releases: new Set(),
+      };
+      groups.set(key, entry);
+    }
+    entry.group.fileIds.push(id);
+    entry.group.year ??= hints.year;
+    if (hints.artist) entry.artists.add(hints.artist);
+    entry.releases.add(hints.releaseId);
+  }
+  return [...groups.values()]
+    .map(({ group, artists, releases }) => {
+      if (!group.artist && artists.size) group.artist = artists.size === 1 ? [...artists][0]! : VARIOUS;
+      const [release] = releases;
+      if (releases.size === 1 && release) group.releaseId = release;
+      return group;
+    })
+    .sort((a, b) => (a.artist ?? "").localeCompare(b.artist ?? "") || a.album.localeCompare(b.album));
+}
+
+/** The same album as another release lists it: another edition is no reason to doubt a match. */
+const sameAlbum = (a: ReleaseCandidate, b: ReleaseCandidate) =>
+  normalizeTitle(a.title) === normalizeTitle(b.title) && normalizeTitle(a.artist) === normalizeTitle(b.artist);
+
+/**
+ * Orders releases by how well they fit an album's files: its name, its artist, its year and how
+ * many tracks it has. The top release is `confident` only when its name and artist fit, it has
+ * exactly as many tracks as there are files, and it is clearly ahead of the next release that
+ * is a different album. Editions of the same album rank by their track count.
+ */
+export function rankReleases(
+  wanted: { album: string; artist: string | null; year: number | null; tracks: number },
+  candidates: ReleaseCandidate[],
+): { ranked: RankedRelease[]; confident: boolean } {
+  const ranked = candidates
+    .map((candidate, order) => {
+      const title = titleSimilarity(wanted.album, candidate.title);
+      const artist = wanted.artist ? titleSimilarity(wanted.artist, candidate.artist) : 0.5;
+      const year =
+        wanted.year === null || candidate.year === null
+          ? 0.5
+          : Math.max(0, 1 - Math.abs(wanted.year - candidate.year) / 2);
+      const tracks = Math.max(0, 1 - Math.abs(wanted.tracks - candidate.trackCount) / Math.max(wanted.tracks, 1));
+      const fit = [
+        title === 1 ? "Exact title" : title >= 0.5 ? "Similar title" : "Title differs from the files",
+        wanted.artist && artist < 0.8 ? "artist differs" : "",
+        `${wanted.tracks} of ${candidate.trackCount} tracks`,
+      ]
+        .filter(Boolean)
+        .join(", ");
+      return {
+        candidate,
+        order,
+        score: 0.55 * title + 0.25 * artist + 0.05 * year + 0.15 * tracks,
+        fit,
+      };
+    })
+    .sort((a, b) => b.score - a.score || a.order - b.order)
+    .map(({ candidate, score, fit }) => ({ candidate, score, fit }));
+  const [best, ...rest] = ranked;
+  const rival = best && rest.find((item) => !sameAlbum(best.candidate, item.candidate));
+  return {
+    ranked,
+    confident:
+      !!best &&
+      best.score >= 0.85 &&
+      best.candidate.trackCount === wanted.tracks &&
+      (!rival || best.score - rival.score >= 0.1),
+  };
+}
+
+export type TrackAssignment = { track: ReleaseTrack } | { error: string };
+
+/**
+ * Which track of the release each file is. A file is placed by its disc and track number when
+ * its title agrees, then by its title alone, then by its numbers alone; a file that fits no
+ * track still free is given the reason instead. Numbers are trusted last because another
+ * edition of an album can number the same songs differently.
+ */
+export function assignTracks(files: TrackFile[], release: Release): Map<string, TrackAssignment> {
+  const result = new Map<string, TrackAssignment>();
+  const free = new Set(release.tracks);
+  const single = release.discCount <= 1;
+  const byNumber = (hints: TrackHints) => {
+    if (hints.track === null) return undefined;
+    const matches = release.tracks.filter(
+      (track) =>
+        track.position === hints.track &&
+        (hints.disc === null ? single || release.tracks.filter((t) => t.position === hints.track).length === 1 : track.disc === hints.disc),
+    );
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+  const take = (file: TrackFile, track: ReleaseTrack) => {
+    free.delete(track);
+    result.set(file.id, { track });
+  };
+  const waiting = () => files.filter((file) => !result.has(file.id));
+  // Numbers and title agree.
+  for (const file of files) {
+    const track = byNumber(file.hints);
+    if (track && free.has(track) && titleSimilarity(file.hints.title, track.title) >= 0.5) take(file, track);
+  }
+  // Title alone, best fits first.
+  const pairs = waiting()
+    .flatMap((file) =>
+      [...free].map((track) => ({ file, track, score: titleSimilarity(file.hints.title, track.title) })),
+    )
+    .filter((pair) => pair.score >= 0.8)
+    .sort((a, b) => b.score - a.score);
+  for (const { file, track, score } of pairs) {
+    if (result.has(file.id) || !free.has(track)) continue;
+    // Two tracks of the same name (a reprise, a remix) are told apart by the file's number.
+    const tie = pairs.find(
+      (other) => other.file === file && other.track !== track && other.score === score && free.has(other.track),
+    );
+    const preferred = tie && byNumber(file.hints) === tie.track ? tie.track : track;
+    take(file, preferred);
+  }
+  // Numbers alone.
+  for (const file of waiting()) {
+    const track = byNumber(file.hints);
+    if (track && free.has(track)) take(file, track);
+  }
+  for (const file of waiting()) {
+    const taken = byNumber(file.hints);
+    result.set(file.id, {
+      error: taken
+        ? `Another file is already ${trackLabel(taken, single)}.`
+        : "No track of this release fits this file. Check its title or track number.",
+    });
+  }
+  return result;
+}
+
+/** "Track 3", or "disc 2, track 3" for an album of more than one disc. */
+export function trackLabel(track: Pick<ReleaseTrack, "disc" | "position">, single: boolean): string {
+  return single ? `track ${track.position}` : `disc ${track.disc}, track ${track.position}`;
+}
+
+// ---- Naming ----
+
+export const MUSIC_PLACEHOLDERS = [
+  "albumartist",
+  "artist",
+  "album",
+  "year",
+  "disc",
+  "track",
+  "title",
+] as const;
+type MusicPlaceholder = (typeof MUSIC_PLACEHOLDERS)[number];
+
+/**
+ * The layout Navidrome, Plex and Jellyfin all read: an artist folder, an album folder, and the
+ * track number in front of the title. `{disc}` is filled only on an album of more than one
+ * disc, so "1-03 - Title" there and "03 - Title" on a single disc.
+ */
+export const MUSIC_TEMPLATE = "{albumartist}/{album} ({year})/{disc}-{track:00} - {title}";
+
+/** Problems that would make a music template unsafe or ambiguous; empty when it is usable. */
+export function validateMusicTemplate(template: string): string[] {
+  if (typeof template !== "string" || !template.trim() || template.length > 500)
+    return ["Enter a naming template."];
+  const errors = templateShapeErrors(template, MUSIC_PLACEHOLDERS);
+  const filename = template.split("/").at(-1) ?? "";
+  // Two tracks of one album can share a title, so the number is what keeps their names apart.
+  for (const name of ["track", "title"])
+    if (!new RegExp(`\\{${name}(?::0+)?\\}`).test(filename)) errors.push(`The filename must include {${name}}.`);
+  return errors;
+}
+
+/** Renders a track's new name into safe path segments: zero or more folders, then the file stem. */
+export function renderTrack(template: string, release: Release, track: ReleaseTrack): string[] {
+  const errors = validateMusicTemplate(template);
+  if (errors.length) throw new Error(errors.join(" "));
+  const pad = (value: number, zeros = "") => String(value).padStart(zeros.length, "0");
+  const values: Record<MusicPlaceholder, (zeros?: string) => string> = {
+    albumartist: () => release.artist,
+    artist: () => track.artist || release.artist,
+    album: () => release.title,
+    year: () => (release.year ? String(release.year) : ""),
+    disc: (zeros) => (release.discCount > 1 ? pad(track.disc, zeros) : ""),
+    track: (zeros) => pad(track.position, zeros),
+    title: () => track.title,
+  };
+  // Split before substituting so a "/" inside a title cannot create a folder.
+  return template
+    .split("/")
+    .map((segment) => fillSegment(segment, (name, zeros) => values[name as MusicPlaceholder](zeros)));
+}
