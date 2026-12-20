@@ -30,7 +30,7 @@ Organtic has one maintainer working in spare time. Expect a first reply within a
 - An existing file overwritten.
 - A way for the interface, a file name, a folder name or a metadata source's answer to make the app read or write a path it was not given.
 - A saved TMDB token or TVDB key exposed: written unencrypted where a keychain is available, logged, or sent anywhere other than its own service.
-- Artwork or lists fetched from a host other than the ones the app names, or a download that escapes its limits on size and type.
+- Artwork or lists fetched from a host other than the ones the app names, or a download that escapes its limits on size and type. The one redirect followed is the Cover Art Archive's, to `archive.org` and hosts under it over HTTPS; a redirect followed anywhere else is a report.
 - Code from a web page or a metadata source running inside the app.
 - A dependency with a known vulnerability that reaches the packaged app.
 

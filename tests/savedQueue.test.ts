@@ -94,7 +94,8 @@ test("a damaged or foreign saved queue is refused whole, saying why", () => {
   assert.throws(broken((saved) => (saved.groups[1].files = [])), /has no files/);
   assert.throws(broken((saved) => (saved.groups[0].files[0].size = -1)), /size could not be read/);
   assert.throws(broken((saved) => (saved.groups[0].files[0].path = 42)), /path could not be read/);
-  assert.throws(broken((saved) => (saved.groups[0].kind = "music")), /kind could not be read/);
+  assert.throws(broken((saved) => (saved.groups[0].kind = "anime")), /kind could not be read/);
+  assert.throws(broken((saved) => (saved.groups[0].kind = "music")), /match is of another kind/);
   assert.throws(broken((saved) => (saved.groups[0].files[1].numbers.episode = 1.5)), /episode could not be read/);
   // A match's ids go into the sources' addresses, so only whole positive numbers are taken.
   for (const id of ["95396", -1, 0, 1.5, "1/../../account", null])
@@ -144,7 +145,7 @@ test("saved files are found again only as an import would find them", async (t) 
   );
   assert.deepEqual(scan.unread, [
     { path: at("Gone.mkv"), reason: "It is no longer there" },
-    { path: at("notes.txt"), reason: "It is no longer a video file" },
+    { path: at("notes.txt"), reason: "It is no longer a video or audio file" },
     { path: path.join(root, "../Outside.mkv"), reason: "It is no longer inside the folder it was added from" },
     {
       path: at("Show.S01E02.mkv"),

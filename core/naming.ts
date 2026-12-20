@@ -1,3 +1,4 @@
+import type { Release, ReleaseTrack } from "./music.ts";
 import type { MediaKind, MediaLike, NamingTemplates } from "./types.ts";
 
 /**
@@ -203,6 +204,10 @@ export function nameOf(
   media: MediaLike,
   parsed?: { episode: number | null; airDate: string | null },
 ): string[] {
+  if (media.kind === "music") {
+    if (!media.release || !media.track) throw new Error("Choose a match first.");
+    return renderTrack(templates.music ?? MUSIC_TEMPLATE, media.release, media.track);
+  }
   if (media.kind !== "tv") return renderTemplate(templates.movie, media);
   const byDate =
     templates.dated &&
@@ -214,4 +219,56 @@ export function nameOf(
     templates.dated!,
     media.provider === "tvmaze" ? { ...media, year: null } : media,
   );
+}
+
+// ---- Music ----
+
+export const MUSIC_PLACEHOLDERS = [
+  "albumartist",
+  "artist",
+  "album",
+  "year",
+  "disc",
+  "track",
+  "title",
+] as const;
+type MusicPlaceholder = (typeof MUSIC_PLACEHOLDERS)[number];
+
+/**
+ * The layout Navidrome, Plex and Jellyfin all read: an artist folder, an album folder, and the
+ * track number in front of the title. `{disc}` is filled only on an album of more than one
+ * disc, so "1-03 - Title" there and "03 - Title" on a single disc.
+ */
+export const MUSIC_TEMPLATE = "{albumartist}/{album} ({year})/{disc}-{track:00} - {title}";
+
+/** Problems that would make a music template unsafe or ambiguous; empty when it is usable. */
+export function validateMusicTemplate(template: string): string[] {
+  if (typeof template !== "string" || !template.trim() || template.length > 500)
+    return ["Enter a naming template."];
+  const errors = templateShapeErrors(template, MUSIC_PLACEHOLDERS);
+  const filename = template.split("/").at(-1) ?? "";
+  // Two tracks of one album can share a title, so the number is what keeps their names apart.
+  for (const name of ["track", "title"])
+    if (!new RegExp(`\\{${name}(?::0+)?\\}`).test(filename)) errors.push(`The filename must include {${name}}.`);
+  return errors;
+}
+
+/** Renders a track's new name into safe path segments: zero or more folders, then the file stem. */
+export function renderTrack(template: string, release: Release, track: ReleaseTrack): string[] {
+  const errors = validateMusicTemplate(template);
+  if (errors.length) throw new Error(errors.join(" "));
+  const pad = (value: number, zeros = "") => String(value).padStart(zeros.length, "0");
+  const values: Record<MusicPlaceholder, (zeros?: string) => string> = {
+    albumartist: () => release.artist,
+    artist: () => track.artist || release.artist,
+    album: () => release.title,
+    year: () => (release.year ? String(release.year) : ""),
+    disc: (zeros) => (release.discCount > 1 ? pad(track.disc, zeros) : ""),
+    track: (zeros) => pad(track.position, zeros),
+    title: () => track.title,
+  };
+  // Split before substituting so a "/" inside a title cannot create a folder.
+  return template
+    .split("/")
+    .map((segment) => fillSegment(segment, (name, zeros) => values[name as MusicPlaceholder](zeros)));
 }

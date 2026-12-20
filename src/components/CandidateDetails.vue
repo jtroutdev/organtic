@@ -16,7 +16,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ choose: [index: number] }>();
 
-const SOURCES = { tmdb: "TMDB", tvmaze: "TVmaze", kitsu: "Kitsu" };
+const SOURCES = { tmdb: "TMDB", tvmaze: "TVmaze", kitsu: "Kitsu", musicbrainz: "MusicBrainz" };
 
 const dialog = ref<InstanceType<typeof AppDialog>>();
 const shown = ref<string | null>(null);
@@ -30,7 +30,7 @@ const facts = computed<[string, string | number | null | undefined][]>(() => {
   const source = SOURCES[item.provider];
   const rows: [string, string | number | null | undefined][] = [
     ["Source", source],
-    ["Type", item.kind === "tv" ? "TV show" : "Film"],
+    ["Type", item.kind === "tv" ? "TV show" : item.kind === "music" ? "Album" : "Film"],
     ["Year", item.year ?? "Unknown"],
     ["Fit", item.fit],
     ["Language", item.language],

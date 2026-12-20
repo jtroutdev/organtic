@@ -1,4 +1,6 @@
 import { groupFiles, rankCandidates } from "./group.ts";
+import { assignTracks, groupAlbums, rankReleases } from "./music.ts";
+import type { Release, ReleaseCandidate, TrackFile } from "./music.ts";
 import { nameOf } from "./naming.ts";
 // Paths are handled as text so this module needs nothing from Node.
 import { episodeNumberErrors } from "./parse.ts";
@@ -76,6 +78,10 @@ interface Group {
   before?: QueueGroup["status"];
   /** Where this group's folders are created, when not where its files were added from. */
   destination?: string;
+  /** An album's artist, searched with its name. */
+  artist?: string | null;
+  /** The MusicBrainz release an album's files were already tagged with, when they agree. */
+  releaseId?: string | null;
 }
 
 /** One batch of queued lookups; cancelling replaces it so late finishers are not counted. */
@@ -95,9 +101,54 @@ const SOURCES: Record<ProviderName, string> = {
   tmdb: "TMDB",
   tvmaze: "TVmaze",
   kitsu: "Kitsu",
+  musicbrainz: "MusicBrainz",
 };
 const SUBTITLE = /\.(srt|ass|ssa|vtt|sub|idx)$/i;
 const PICTURE = /\.(jpe?g|png|webp|tbn)$/i;
+const AUDIO = /\.(flac|mp3|m4a|ogg|oga|opus)$/i;
+
+/** A MusicBrainz release as a queue candidate: its album, artist, issue and fit. */
+function albumCandidate(release: ReleaseCandidate, fit: string, weak: boolean): QueueCandidate {
+  const facts = [
+    release.artist,
+    release.format,
+    release.country,
+    `${release.trackCount} track${release.trackCount === 1 ? "" : "s"}`,
+    release.disambiguation,
+  ].filter(Boolean);
+  return {
+    provider: "musicbrainz",
+    kind: "music",
+    id: release.id,
+    title: release.title,
+    year: release.year,
+    overview: facts.join(" · "),
+    sourceUrl: release.sourceUrl,
+    album: {
+      artist: release.artist,
+      format: release.format,
+      country: release.country,
+      trackCount: release.trackCount,
+      disambiguation: release.disambiguation,
+      date: release.date,
+    },
+    fit,
+    weak,
+  };
+}
+/** A saved or queued music candidate as the release ranking reads it. */
+const releaseOf = (candidate: Candidate): ReleaseCandidate => ({
+  id: String(candidate.id),
+  title: candidate.title,
+  artist: candidate.album?.artist ?? "",
+  year: candidate.year,
+  date: candidate.album?.date ?? null,
+  country: candidate.album?.country ?? null,
+  format: candidate.album?.format ?? "",
+  trackCount: candidate.album?.trackCount ?? 0,
+  disambiguation: candidate.album?.disambiguation ?? "",
+  sourceUrl: candidate.sourceUrl ?? "",
+});
 const messageOf = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 const two = (value: number) => String(value).padStart(2, "0");
@@ -224,7 +275,12 @@ export class Session {
     let label = "film",
       target: string | null = null,
       issue = result && "error" in result ? result.error : null;
-    if (group.kind === "tv") {
+    if (group.kind === "music") {
+      const track = media?.track;
+      const disc = track ? (media.release!.discCount > 1 ? track.disc : null) : file.track?.disc ?? null;
+      const number = track?.position ?? file.track?.track ?? null;
+      label = number === null ? "no number" : `${disc === null ? "" : `${disc}-`}${two(number)}`;
+    } else if (group.kind === "tv") {
       const season = media?.season ?? parsed.season,
         episode = media?.episode ?? parsed.episode,
         end = media?.episodeEnd ?? parsed.episodeEnd;
@@ -385,29 +441,26 @@ export class Session {
 
   private async place(files: MediaFile[]) {
     const touched: Group[] = [];
-    for (const found of groupFiles(files).groups) {
+    const tracks: TrackFile[] = files.flatMap((file) =>
+      file.track ? [{ id: file.id, path: file.path, hints: file.track }] : [],
+    );
+    for (const found of groupAlbums(tracks)) {
       let group = this.groups.get(found.key);
       if (group) group.fileIds.push(...found.fileIds);
       else {
-        group = {
-          key: found.key,
-          kind: found.kind,
-          anime: false,
-          parsedTitle: found.title,
-          year: found.year,
-          fileIds: found.fileIds,
-          status: "unmatched",
-          reason: "Search to find a match.",
-          candidates: [],
-          chosen: null,
-          query: found.title,
-          results: new Map(),
-          orderings: [],
-          ordering: null,
-          keepNumbers: false,
-          numbering: "tmdb",
-          lookup: 0,
-        };
+        group = this.newGroup(found.key, "music", found.album, found.year, found.fileIds);
+        group.artist = found.artist;
+        group.releaseId = found.releaseId;
+        this.groups.set(group.key, group);
+      }
+      for (const id of found.fileIds) this.ownerOf.set(id, group.key);
+      touched.push(group);
+    }
+    for (const found of groupFiles(files.filter((file) => !file.track)).groups) {
+      let group = this.groups.get(found.key);
+      if (group) group.fileIds.push(...found.fileIds);
+      else {
+        group = this.newGroup(found.key, found.kind, found.title, found.year, found.fileIds);
         group.anime = this.looksLikeAnime(group);
         this.groups.set(group.key, group);
       }
@@ -421,6 +474,29 @@ export class Session {
         (group) => group.chosen !== null || this.settings.autoMatch,
       ),
     );
+  }
+
+  /** A group with nothing looked up yet. */
+  private newGroup(key: string, kind: MediaKind, title: string, year: number | null, fileIds: string[]): Group {
+    return {
+      key,
+      kind,
+      anime: false,
+      parsedTitle: title,
+      year,
+      fileIds,
+      status: "unmatched",
+      reason: "Search to find a match.",
+      candidates: [],
+      chosen: null,
+      query: title,
+      results: new Map(),
+      orderings: [],
+      ordering: null,
+      keepNumbers: false,
+      numbering: "tmdb",
+      lookup: 0,
+    };
   }
 
   /**
@@ -561,28 +637,22 @@ export class Session {
     if (!first) return targetKey!;
     let target: Group;
     if (targetKey === null) {
-      const { parsed } = this.files.get(fileIds[0]!)!;
-      target = {
-        key: `manual:${++this.manualGroups}`,
-        kind: first.kind,
-        anime: first.anime,
-        parsedTitle: parsed.title || first.parsedTitle,
-        year: parsed.year,
-        fileIds: [],
-        status: "unmatched",
-        reason: "Search to find a match.",
-        candidates: [],
-        chosen: null,
-        query: parsed.title || first.query,
-        results: new Map(),
-        orderings: [],
-        ordering: null,
-        keepNumbers: false,
-        numbering: first.numbering,
-        lookup: 0,
-      };
+      const { parsed, track } = this.files.get(fileIds[0]!)!;
+      target = this.newGroup(
+        `manual:${++this.manualGroups}`,
+        first.kind,
+        parsed.title || first.parsedTitle,
+        parsed.year,
+        [],
+      );
+      target.anime = first.anime;
+      target.numbering = first.numbering;
+      if (first.kind === "music") target.artist = track?.albumArtist ?? track?.artist ?? first.artist ?? null;
       this.groups.set(target.key, target);
     } else target = this.group(targetKey);
+    // Tracks and videos are matched by different sources, so they never share a group.
+    if (target.kind === "music" ? first.kind !== "music" : first.kind === "music")
+      throw new Error("Music and video files cannot share a group.");
 
     for (const from of sources) {
       const leaving = from.fileIds.filter((fileId) => moving.has(fileId));
@@ -613,6 +683,7 @@ export class Session {
     const owner = this.ownerOf.get(fileId);
     const group = owner === undefined ? undefined : this.groups.get(owner);
     if (!file || !group) throw new Error("That file is no longer in the queue.");
+    if (group.kind === "music") throw new Error("A track is placed by its release, not by episode numbers.");
     // The window's request is not trusted to be whole, whatever its type says; the rules are
     // stated once, in core/parse.ts, and the window marks its own fields with the same ones.
     // oxlint-disable-next-line typescript/no-useless-default-assignment
@@ -692,6 +763,7 @@ export class Session {
     group.status = "matching";
     group.reason = "Looking up matches.";
     this.changed(group);
+    if (group.kind === "music") return this.lookUpAlbum(group, lookup);
     try {
       const input = {
         kind: group.kind,
@@ -792,12 +864,115 @@ export class Session {
     this.changed(group);
   }
 
+  /**
+   * Finds the release an album's files are. Files already tagged with one release are looked
+   * up by it; otherwise MusicBrainz is searched by the album's name and artist.
+   */
+  private async lookUpAlbum(group: Group, lookup: number) {
+    try {
+      const tracks = group.fileIds.length;
+      const wanted = { album: group.query, artist: group.artist ?? null, year: group.year, tracks };
+      let found: ReleaseCandidate[];
+      let tagged = false;
+      if (group.releaseId && group.query === group.parsedTitle) {
+        const release = await this.providers.release(group.releaseId).catch(() => null);
+        found = release ? [release] : [];
+        tagged = found.length > 0;
+      } else found = [];
+      if (!found.length) found = await this.providers.searchReleases({ album: wanted.album, artist: wanted.artist });
+      if (lookup !== group.lookup || !this.groups.has(group.key)) return;
+      const { ranked, confident } = rankReleases(wanted, found);
+      group.missed = "";
+      group.via = tagged ? "tags" : "";
+      group.candidates = ranked.map(({ candidate, score, fit }) =>
+        albumCandidate(candidate, fit, !tagged && score < 0.85),
+      );
+      if (!ranked.length) this.unmatched(group, "No results. Edit the album name and search again.");
+      else {
+        group.chosen = 0;
+        await this.resolve(group, tagged || confident ? "suggested" : "review", lookup);
+        return;
+      }
+    } catch (error) {
+      if (lookup !== group.lookup) return;
+      group.candidates = [];
+      this.unmatched(group, messageOf(error));
+    }
+    this.changed(group);
+  }
+
+  /** Places an album's files on the chosen release's tracks. */
+  private async resolveAlbum(group: Group, status: Group["status"], lookup: number) {
+    const candidate = group.candidates[group.chosen ?? -1];
+    if (!candidate) return;
+    const files = group.fileIds.map((id) => this.files.get(id)!);
+    const results = new Map<string, ResolveResult>();
+    let release: Release | null = null;
+    try {
+      release = await this.providers.release(String(candidate.id));
+      const placed = assignTracks(
+        files.flatMap((file) => (file.track ? [{ id: file.id, path: file.path, hints: file.track }] : [])),
+        release,
+      );
+      for (const file of files) {
+        const place = placed.get(file.id);
+        results.set(
+          file.id,
+          !place
+            ? { error: "This file's tags could not be read." }
+            : "error" in place
+              ? place
+              : {
+                  media: {
+                    provider: "musicbrainz",
+                    kind: "music",
+                    id: release.id,
+                    // The album artist is the title folder, as a show is for its episodes.
+                    title: release.artist,
+                    year: release.year,
+                    overview: candidate.overview,
+                    sourceUrl: release.sourceUrl,
+                    release,
+                    track: place.track,
+                  },
+                },
+        );
+      }
+    } catch (error) {
+      for (const file of files) results.set(file.id, { error: messageOf(error) });
+    }
+    if (lookup !== group.lookup || !this.groups.has(group.key)) return;
+    group.results = results;
+    group.status = status;
+    const problems = [...results.values()].filter((result) => "error" in result).length;
+    const missing = release ? release.trackCount - (files.length - problems) : 0;
+    group.reason = [
+      status === "confirmed"
+        ? "You confirmed this match."
+        : group.via === "tags"
+          ? "The files are tagged with this release."
+          : status === "suggested"
+            ? `${candidate.fit}.`
+            : `${candidate.fit}, so this is the closest result rather than a certain match.`,
+      problems
+        ? `${problems} file${problems === 1 ? "" : "s"} could not be placed on a track and will be left where ${problems === 1 ? "it is" : "they are"}.`
+        : "",
+      release && missing > 0 && !problems
+        ? `${missing} of the release's ${release.trackCount} tracks ${missing === 1 ? "is" : "are"} not among these files.`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    this.changed(group);
+  }
+
   /** Fetches what the chosen match needs for every file in the group, e.g. episode titles. */
   private async resolve(
     group: Group,
     status: Group["status"] = group.status,
     lookup = ++group.lookup,
   ) {
+    if (group.kind === "music") return this.resolveAlbum(group, status, lookup);
     const candidate = group.candidates[group.chosen ?? -1];
     if (!candidate) return;
     // A restored group's episode order came from a file, and its id goes into the source's
@@ -926,6 +1101,18 @@ export class Session {
     if (typeof request?.query !== "string" || !request.query.trim())
       throw new Error("Enter a title to search.");
     group.query = request.query.trim();
+    if (group.kind === "music") {
+      // "Artist - Album" searches both; an album name alone keeps the files' artist.
+      const split = /^(.+?) - (.+)$/.exec(group.query);
+      if (split) {
+        group.artist = split[1]!.trim();
+        group.query = split[2]!.trim();
+      }
+      if (group.query !== group.parsedTitle) group.year = null;
+      await this.lookUp(group, true);
+      return;
+    }
+    if (request.kind === "music") throw new Error("Only an album can be searched as music.");
     group.anime = request.kind === "anime";
     if (!group.anime) group.kind = request.kind === "tv" ? "tv" : "movie";
     // The typed title replaces the parsed one, so its year no longer applies.
@@ -1125,7 +1312,9 @@ export class Session {
                 ? "metadata"
                 : SUBTITLE.test(from)
                   ? "subtitle"
-                  : "video",
+                  : AUDIO.test(from)
+                    ? "audio"
+                    : "video",
           to: shown(target, file.root),
           from: from && relativeTo(from, this.files.get(file.id)!.root),
           problem: problemFor(issuesByTarget.get(target)),
@@ -1181,6 +1370,7 @@ export class Session {
       })),
       counts: {
         videos: count("video"),
+        audio: count("audio"),
         subtitles: count("subtitle"),
         metadata: count("metadata"),
         artwork: count("artwork"),
@@ -1312,6 +1502,7 @@ export class Session {
         files: group.fileIds.map(fileOf),
       };
       if (group.destination !== undefined) saved.destination = group.destination;
+      if (group.kind === "music") saved.artist = group.artist ?? null;
       // A confirmed group being looked up again, after a correction, is still confirmed.
       const confirmed =
         group.status === "confirmed" ||
@@ -1377,32 +1568,33 @@ export class Session {
       if (manual) this.manualGroups = Math.max(this.manualGroups, Number(manual[1]));
       // A group of the same name already in the queue keeps its key; this one takes a new one.
       const key = this.groups.has(wanted.key) ? `manual:${++this.manualGroups}` : wanted.key;
-      const group: Group = {
-        key,
-        kind: wanted.kind,
-        anime: wanted.anime,
-        parsedTitle: wanted.parsedTitle,
-        year: wanted.year,
-        fileIds: files.map((file) => file.id),
-        status: "unmatched",
-        reason: "Search to find a match.",
-        candidates: [],
-        chosen: null,
-        query: wanted.query,
-        results: new Map(),
-        orderings: [],
-        ordering: null,
-        keepNumbers: false,
-        numbering: wanted.numbering,
-        lookup: 0,
-      };
+      // A music group holds only tracks, and a film or TV group only videos.
+      if (files.some((file) => (wanted.kind === "music") !== !!file.track)) {
+        for (const file of files) this.forgetFile(file.id);
+        report.files -= files.length;
+        for (const file of files) report.missing.push({ path: file.path, reason: "It is no longer the kind of file its group holds" });
+        continue;
+      }
+      const group = this.newGroup(key, wanted.kind, wanted.parsedTitle, wanted.year, files.map((file) => file.id));
+      group.anime = wanted.anime;
+      group.query = wanted.query;
+      group.numbering = wanted.numbering;
+      if (wanted.kind === "music") group.artist = wanted.artist ?? null;
       if (wanted.destination !== undefined) group.destination = wanted.destination;
       if (wanted.match) {
         const { candidate } = wanted.match;
-        const [ranked] = rankCandidates({ title: group.query, year: group.year }, [candidate]).ranked;
-        group.candidates = [
-          { ...candidate, fit: ranked?.fit ?? "Confirmed before", weak: (ranked?.score ?? 0) < 0.85 },
-        ];
+        if (wanted.kind === "music") {
+          const [ranked] = rankReleases(
+            { album: group.query, artist: group.artist ?? null, year: group.year, tracks: files.length },
+            [releaseOf(candidate)],
+          ).ranked;
+          group.candidates = [albumCandidate(releaseOf(candidate), ranked?.fit ?? "Confirmed before", (ranked?.score ?? 0) < 0.85)];
+        } else {
+          const [ranked] = rankCandidates({ title: group.query, year: group.year }, [candidate]).ranked;
+          group.candidates = [
+            { ...candidate, fit: ranked?.fit ?? "Confirmed before", weak: (ranked?.score ?? 0) < 0.85 },
+          ];
+        }
         group.chosen = 0;
         group.status = "confirmed";
         group.ordering = wanted.match.ordering;

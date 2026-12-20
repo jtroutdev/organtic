@@ -42,6 +42,8 @@ export interface SavedGroup {
   numbering: Catalogue;
   /** A folder chosen for this group's organised folders. */
   destination?: string;
+  /** An album's artist, searched with its name. */
+  artist?: string | null;
   files: SavedFile[];
   /** Present only for a group the person confirmed. */
   match?: SavedMatch;
@@ -119,7 +121,7 @@ export function readSavedQueue(value: unknown): SavedQueue {
 
 function readGroup(value: unknown): SavedGroup {
   const group = record(value, "A group");
-  const kind = oneOf(group.kind, ["movie", "tv"] as const, "A group's kind");
+  const kind = oneOf(group.kind, ["movie", "tv", "music"] as const, "A group's kind");
   const files = list(group.files, "A group's files").map(readFile);
   if (!files.length) throw new Error("A saved group has no files.");
   const saved: SavedGroup = {
@@ -133,6 +135,8 @@ function readGroup(value: unknown): SavedGroup {
     files,
   };
   if (group.destination !== undefined) saved.destination = text(group.destination, "A group's folder");
+  if (group.artist !== undefined)
+    saved.artist = group.artist === null ? null : text(group.artist, "An album's artist");
   if (group.match !== undefined) {
     const match = record(group.match, "A group's match");
     const candidate = readCandidate(match.candidate);
@@ -172,15 +176,19 @@ function readFile(value: unknown): SavedFile {
 
 /**
  * A saved match. Its ids go into the addresses the sources are asked at, so each is checked to
- * be a whole positive number, as an id a source sends is; its links must be HTTPS, and are
- * checked again against the source's own hosts wherever they are used.
+ * be a whole positive number, as an id a film or TV source sends is, or a UUID for a
+ * MusicBrainz release; its links must be HTTPS, and are checked again against the source's own
+ * hosts wherever they are used.
  */
 function readCandidate(value: unknown): Candidate {
   const item = record(value, "A match");
+  const provider = oneOf(item.provider, ["tmdb", "tvmaze", "kitsu", "musicbrainz"] as const, "A match's source");
+  const kind = oneOf(item.kind, ["movie", "tv", "music"] as const, "A match's kind");
+  if ((provider === "musicbrainz") !== (kind === "music")) throw new Error("A match's source could not be read.");
   const candidate: Candidate = {
-    provider: oneOf(item.provider, ["tmdb", "tvmaze", "kitsu"] as const, "A match's source"),
-    kind: oneOf(item.kind, ["movie", "tv"] as const, "A match's kind"),
-    id: id(item.id, "A match's id"),
+    provider,
+    kind,
+    id: provider === "musicbrainz" ? uuid(item.id, "A match's id") : id(item.id, "A match's id"),
     title: text(item.title, "A match's title"),
     year: year(item.year, "A match's year"),
     overview: text(item.overview, "A match's overview", true),
@@ -199,6 +207,21 @@ function readCandidate(value: unknown): Candidate {
     if (!/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(language))
       throw new Error("A match's language could not be read.");
     candidate.language = language;
+  }
+  if (item.album !== undefined) {
+    const album = record(item.album, "A match's album");
+    const trackCount = count(album.trackCount, "An album's track count", false) ?? 0;
+    if (trackCount > 9999) throw new Error("An album's track count could not be read.");
+    const date = album.date === null ? null : text(album.date, "An album's date");
+    if (date !== null && !/^\d{4}(?:-\d{2}){0,2}$/.test(date)) throw new Error("An album's date could not be read.");
+    candidate.album = {
+      artist: text(album.artist, "An album's artist", true),
+      format: text(album.format, "An album's format", true),
+      country: album.country === null ? null : text(album.country, "An album's country"),
+      trackCount,
+      disambiguation: text(album.disambiguation, "An album's note", true),
+      date,
+    };
   }
   for (const field of ["sourceUrl", "posterUrl", "backdropUrl", "posterThumbUrl"] as const)
     if (item[field] !== undefined) {
@@ -235,6 +258,11 @@ function oneOf<T extends string>(value: unknown, allowed: readonly T[], what: st
 }
 function id(value: unknown, what: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
+    throw new Error(`${what} could not be read.`);
+  return value;
+}
+function uuid(value: unknown, what: string): string {
+  if (typeof value !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value))
     throw new Error(`${what} could not be read.`);
   return value;
 }

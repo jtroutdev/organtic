@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import type { MediaKind } from "../../core/types.ts";
 import KindTag from "./KindTag.vue";
 import StatusPill from "./StatusPill.vue";
 
 defineProps<{
-  kind: "tv" | "movie";
+  kind: MediaKind;
   /** ok, sug, warn, bad or off. */
   tone: string;
   status: string;

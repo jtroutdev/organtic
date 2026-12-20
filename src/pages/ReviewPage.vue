@@ -97,7 +97,7 @@ watch(
   },
   { immediate: true },
 );
-const SOURCES = { tmdb: "TMDB", tvmaze: "TVmaze", kitsu: "Kitsu" };
+const SOURCES = { tmdb: "TMDB", tvmaze: "TVmaze", kitsu: "Kitsu", musicbrainz: "MusicBrainz" };
 const kinds = computed<[MediaKind | "anime", string, string?][]>(() => [
   ["movie", "Film"],
   ["tv", "TV"],

@@ -5,6 +5,7 @@
  * example files, through this one piece of code.
  */
 import {
+  AUDIO_EXTENSIONS,
   VIDEO_EXTENSIONS,
   SUBTITLE_EXTENSIONS,
   makeNfo,
@@ -107,8 +108,11 @@ const ARTWORK_HOSTS = [
   "static.tvmaze.com",
   "media.kitsu.app",
   "media.kitsu.io",
+  "coverartarchive.org",
 ];
 const IMAGE = /\.(jpe?g|png|webp)$/i;
+// Names music players already read as an album's cover.
+const ALBUM_ART = ["cover", "folder", "front", "album", "albumart", "albumartsmall"];
 // Names Plex, Jellyfin and Kodi already treat as a title's poster or backdrop.
 const ARTWORK = [
   { stem: "poster", from: "posterUrl", taken: ["poster", "folder", "cover", "default"] },
@@ -153,6 +157,9 @@ const stemOf = (name: string, ops: PathOps) =>
   name.slice(0, name.length - ops.extname(name).length);
 const isVideo = (name: string, ops: PathOps) =>
   VIDEO_EXTENSIONS.includes(ops.extname(name).slice(1).toLowerCase());
+/** A video or a track: what a folder's own artwork belongs to. */
+const isMedia = (name: string, ops: PathOps) =>
+  isVideo(name, ops) || AUDIO_EXTENSIONS.includes(ops.extname(name).slice(1).toLowerCase());
 
 /** Artwork is fetched only over HTTPS from the providers' own image hosts. */
 export function isArtworkUrl(value: unknown): value is string {
@@ -407,12 +414,29 @@ export async function createPlan(
   };
   // An imported folder that is itself one title's folder is renamed to the title's name, not
   // given a second title folder inside it: every file added from it is going to that one
-  // title, and the folder is already named after it. Maps each such folder to its new path.
-  const titleRoots = new Map<string, string>();
+  // title, and the folder is already named after it. Maps each such folder to its new path
+  // and how many of the template's folders it stands for: one, the title's own (a film, a
+  // show, an artist), or two for an imported album folder, which becomes the album's folder
+  // inside its artist's.
+  const titleRoots = new Map<string, { target: string; depth: number }>();
   if (options.organize !== false) {
-    const named = new Map<string, Set<string> | null>();
+    const named = new Map<string, { claim: string[]; depth: number } | null>();
+    const claimOf = (selection: Selection, segments: string[]) => {
+      const { file, media } = selection;
+      const folder = path.basename(file.root);
+      if (segments.length > 1 && isTitleFolder(folder, media, segments[0]!)) return segments.slice(0, 1);
+      // An album folder: its name is the album's, as the files' tags or the release give it.
+      if (
+        media.kind === "music" &&
+        segments.length > 2 &&
+        media.release &&
+        isTitleFolder(folder, { kind: "music", title: media.release.title, year: media.release.year }, segments[1]!)
+      )
+        return segments.slice(0, 2);
+      return null;
+    };
     for (const selection of selections) {
-      const { file, media, sourceRoot } = selection;
+      const { file, sourceRoot } = selection;
       if (named.get(file.root) === null) continue;
       let segments: string[];
       try {
@@ -421,35 +445,43 @@ export async function createPlan(
         // Reported against the file below.
         continue;
       }
-      const [title = ""] = segments;
+      const claim = (sourceRoot ?? file.root) === file.root ? claimOf(selection, segments) : null;
+      const before = named.get(file.root);
       named.set(
         file.root,
-        segments.length > 1 &&
-          (sourceRoot ?? file.root) === file.root &&
-          isTitleFolder(path.basename(file.root), media, title)
-          ? (named.get(file.root) ?? new Set<string>()).add(title)
-          : null,
+        claim && (!before || before.claim.join("/") === claim.join("/")) ? { claim, depth: claim.length } : null,
       );
     }
     const claimed = new Set<string>();
-    for (const [root, names] of named) {
-      const [name] = names ?? [];
+    for (const [root, found] of named) {
       const parent = path.dirname(root);
-      if (names?.size !== 1 || !name || parent === root) continue;
-      const target = path.join(parent, name);
-      // Another folder already has the name: the title folder is made inside, as usual.
-      if (
-        claimed.has(key(target)) ||
-        (key(name) !== key(path.basename(root)) &&
-          (await list(parent)).has(key(name)))
-      )
-        continue;
+      if (!found || parent === root) continue;
+      const [name = "", album] = found.claim;
+      let target: string;
+      if (album === undefined) {
+        target = path.join(parent, name);
+        // Another folder already has the name: the title folder is made inside, as usual.
+        if (
+          claimed.has(key(target)) ||
+          (key(name) !== key(path.basename(root)) && (await list(parent)).has(key(name)))
+        )
+          continue;
+      } else {
+        // The album folder moves into its artist's folder, which may already be there. An
+        // album folder of that name already inside it is added to rather than replaced.
+        const existing = (await list(parent)).get(key(name));
+        if (existing && (await list(path.join(parent, existing))).has(key(album))) continue;
+        if (claimed.has(key(path.join(parent, existing ?? name, album)))) continue;
+        target = path.join(await resolveFolder(parent, [name]), album);
+      }
       claimed.add(key(target));
-      titleRoots.set(root, target);
+      titleRoots.set(root, { target, depth: found.depth });
     }
   }
   // Copies that would take the same name are told apart before anything is planned.
-  const versions = nameVersions(selections, (selection) => {
+  // Two copies of one track keep their own names, or clash and say so: a quality label is a
+  // film's way of telling copies apart, not an album's.
+  const versions = nameVersions(selections.filter((selection) => selection.media.kind !== "music"), (selection) => {
     const { file } = selection;
     const segments = segmentsOf(selection);
     return options.organize === false
@@ -469,13 +501,13 @@ export async function createPlan(
       const plainStem = segments.pop()!;
       const newStem = version ? safeName(`${plainStem} - ${version.label}`) : plainStem;
       const extension = path.extname(file.path).toLowerCase();
-      const inTitle = titleRoots.has(file.root);
+      const depth = titleRoots.get(file.root)?.depth ?? 0;
       const titleFolder = () =>
-        inTitle ? file.root : resolveFolder(file.root, segments.slice(0, 1));
+        depth ? file.root : resolveFolder(file.root, segments.slice(0, 1));
       const folder =
         options.organize === false
           ? parent
-          : await resolveFolder(file.root, inTitle ? segments.slice(1) : segments);
+          : await resolveFolder(file.root, segments.slice(depth));
       const target = path.join(folder, newStem + extension);
       const changes: Plan["previews"][number]["changes"] = [];
       const add = (op: Operation) => {
@@ -488,7 +520,7 @@ export async function createPlan(
       previews.push({
         source: file.path,
         target,
-        title: media.episodeTitle || media.title,
+        title: media.track?.title || media.episodeTitle || media.title,
         changes,
       });
       if (target !== file.path) {
@@ -561,8 +593,10 @@ export async function createPlan(
       // known once every file has been planned.
       const nfoName = `${newStem}.nfo`;
       // A further version shares the NFO written for the plain name.
+      // Music players read a track's tags, not an NFO beside it.
       if (
         options.nfo &&
+        media.kind !== "music" &&
         !version &&
         !(await list(folder)).has(key(nfoName))
       )
@@ -572,9 +606,19 @@ export async function createPlan(
         const target = path.join(await titleFolder(), "tvshow.nfo");
         if (!showNfos.has(key(target))) showNfos.set(key(target), { target, media, changes });
       }
+      // An album's cover sits beside its tracks, under the name players look for there.
+      const cover = media.kind === "music" ? media.release?.coverUrl : undefined;
+      if (options.artwork && cover && options.organize !== false && segments.length)
+        wanted.push({
+          folder,
+          stem: "cover",
+          url: cover,
+          taken: (name) => ALBUM_ART.includes(name),
+          changes,
+        });
       // Artwork belongs to a title's own folder, so it needs a template that makes one.
       // It is decided after the loop, once everything being moved into each folder is known.
-      if (options.artwork && options.organize !== false && segments.length) {
+      if (options.artwork && media.kind !== "music" && options.organize !== false && segments.length) {
         const artFolder = await titleFolder();
         for (const { stem, from, taken } of ARTWORK)
           wanted.push({
@@ -683,7 +727,7 @@ export async function createPlan(
       )
         continue;
       const entries = await fs.readdir(dir);
-      if (entries.some((name) => isVideo(name, path) && !leaving.videos.has(name)))
+      if (entries.some((name) => isMedia(name, path) && !leaving.videos.has(name)))
         continue;
       // A show's episodes land in a season folder, so only season artwork follows them there.
       const belongs = leaving.kinds.has("tv") ? SEASON_ASSET : FOLDER_ASSET;
@@ -773,6 +817,7 @@ export async function createPlan(
   }
   // A folder whose name differs only by case is kept as it is, like any other.
   const renames: RenameOperation[] = [...titleRoots]
+    .map(([root, { target }]) => [root, target] as const)
     .filter(([root, target]) => key(root) !== key(target))
     .map(([source, target]) => ({ type: "rename", source, target }));
   if (!operations.length && !renames.length && !errors.length)
