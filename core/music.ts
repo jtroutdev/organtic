@@ -316,12 +316,33 @@ export function rankReleases(
 export type TrackAssignment = { track: ReleaseTrack } | { error: string };
 
 /**
- * Which track of the release each file is. A file is placed by its disc and track number when
- * its title agrees, then by its title alone, then by its numbers alone; a file that fits no
- * track still free is given the reason instead. Numbers are trusted last because another
- * edition of an album can number the same songs differently.
+ * What is wrong with a disc and track number given by hand: a message per field, empty where
+ * the field is fine. As with `episodeNumberErrors`, the values may be anything, since the
+ * window's request is not trusted; only a whole number counts, and a null disc means none.
+ * The session refuses what these rules refuse, and the window marks the field.
  */
-export function assignTracks(files: TrackFile[], release: Release): Map<string, TrackAssignment> {
+export function trackNumberErrors(numbers: { disc?: unknown; track?: unknown }): { disc: string; track: string } {
+  const { disc = null, track } = numbers;
+  const whole = (value: unknown, max: number) =>
+    typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= max;
+  return {
+    disc: disc === null || whole(disc, 99) ? "" : "Enter a disc from 1 to 99, or leave it empty.",
+    track: whole(track, 999) ? "" : "Enter a track number from 1 to 999.",
+  };
+}
+
+/**
+ * Which track of the release each file is. A file whose numbers were given by hand (`byHand`)
+ * is placed by them first and by nothing else. The rest are placed by disc and track number
+ * when the title agrees, then by title alone, then by numbers alone; a file that fits no track
+ * still free is given the reason instead. Numbers read from tags are trusted last because
+ * another edition of an album can number the same songs differently.
+ */
+export function assignTracks(
+  files: TrackFile[],
+  release: Release,
+  byHand: ReadonlySet<string> = new Set(),
+): Map<string, TrackAssignment> {
   const result = new Map<string, TrackAssignment>();
   const free = new Set(release.tracks);
   const single = release.discCount <= 1;
@@ -339,8 +360,25 @@ export function assignTracks(files: TrackFile[], release: Release): Map<string, 
     result.set(file.id, { track });
   };
   const waiting = () => files.filter((file) => !result.has(file.id));
-  // Numbers and title agree.
+  // Numbers given by hand are the person's word: placed by them, or told why not.
   for (const file of files) {
+    if (!byHand.has(file.id) || file.hints.track === null) continue;
+    const track = byNumber(file.hints);
+    const { disc, track: position } = file.hints;
+    if (track && free.has(track)) take(file, track);
+    else
+      result.set(file.id, {
+        error: track
+          ? `Another file is already ${trackLabel(track, single)}.`
+          : single && disc !== null && disc !== 1
+            ? "This release has one disc. Leave the disc empty."
+            : disc === null && !single && release.tracks.some((t) => t.position === position)
+              ? `This release has a track ${position} on more than one disc. Give the disc as well.`
+              : `This release has no ${disc === null || single ? `track ${position}` : `disc ${disc}, track ${position}`}.`,
+      });
+  }
+  // Numbers and title agree.
+  for (const file of waiting()) {
     const track = byNumber(file.hints);
     if (track && free.has(track) && titleSimilarity(file.hints.title, track.title) >= 0.5) take(file, track);
   }

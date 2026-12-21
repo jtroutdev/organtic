@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assignTracks, groupAlbums, rankReleases, trackHints } from "../core/music.ts";
+import { assignTracks, groupAlbums, rankReleases, trackHints, trackNumberErrors } from "../core/music.ts";
 import { MUSIC_TEMPLATE, renderTrack, validateMusicTemplate } from "../core/naming.ts";
 import type { Release, ReleaseCandidate, ReleaseTrack, TrackFile } from "../core/music.ts";
 
@@ -183,6 +183,56 @@ test("on a multi-disc release a number with no disc counts only when it is uniqu
   const placed = assignTracks([file("x", "/music/A/Album/02 Untitled.flac"), file("y", "/music/A/Album/01 Untitled.flac")], album);
   assert.equal((placed.get("x") as { track: ReleaseTrack }).track.title, "Two");
   assert.match((placed.get("y") as { error: string }).error, /No track/);
+});
+
+test("numbers given by hand place a file by them alone, or say why they cannot", () => {
+  const album = release("r", [
+    [1, 1, "Intro"],
+    [1, 2, "Song"],
+    [2, 1, "Reprise"],
+    [2, 2, "Song"],
+  ]);
+  const hand = (id: string, title: string, disc: number | null, track: number): TrackFile => {
+    const made = file(id, `/music/A/Album/${title}.flac`);
+    return { ...made, hints: { ...made.hints, title, disc, track } };
+  };
+  const where = (placed: ReturnType<typeof assignTracks>, id: string) => {
+    const result = placed.get(id)!;
+    return "track" in result ? `${result.track.disc}-${result.track.position}` : result.error;
+  };
+  // Two files that both claim disc 1, track 2: the one renumbered by hand goes where it was told,
+  // even though its title fits disc 1, track 2 better, and the other keeps its place.
+  const both = [hand("a", "Song", 1, 2), hand("b", "Song", 2, 2)];
+  const placed = assignTracks(both, album, new Set(["b"]));
+  assert.equal(where(placed, "b"), "2-2");
+  assert.equal(where(placed, "a"), "1-2");
+  // Without the hand-given numbers, the title would have been weighed first.
+  const titled = [hand("c", "Intro", 2, 2)];
+  assert.equal(where(assignTracks(titled, album), "c"), "1-1");
+  assert.equal(where(assignTracks(titled, album, new Set(["c"])), "c"), "2-2");
+  // Numbers that fit no track, or that two files were given, are refused with the reason.
+  const wrong = assignTracks(
+    [hand("d", "X", 3, 1), hand("e", "Y", null, 1), hand("f", "Intro", 1, 1), hand("g", "Z", 1, 1)],
+    album,
+    new Set(["d", "e", "f", "g"]),
+  );
+  assert.equal(where(wrong, "d"), "This release has no disc 3, track 1.");
+  assert.equal(where(wrong, "e"), "This release has a track 1 on more than one disc. Give the disc as well.");
+  assert.equal(where(wrong, "f"), "1-1");
+  assert.equal(where(wrong, "g"), "Another file is already disc 1, track 1.");
+  const single = release("s", [[1, 1, "Only"]]);
+  const one = assignTracks([hand("h", "Only", 2, 1), hand("i", "Only", null, 4)], single, new Set(["h", "i"]));
+  assert.equal(where(one, "h"), "This release has one disc. Leave the disc empty.");
+  assert.equal(where(one, "i"), "This release has no track 4.");
+});
+
+test("a disc and track given by hand must be whole numbers in range", () => {
+  const none = { disc: "", track: "" };
+  assert.deepEqual(trackNumberErrors({ disc: null, track: 1 }), none);
+  assert.deepEqual(trackNumberErrors({ disc: 99, track: 999 }), none);
+  assert.deepEqual(trackNumberErrors({ track: 3 }), none);
+  for (const disc of [0, 100, 1.5, "2", Number.NaN]) assert.match(trackNumberErrors({ disc, track: 1 }).disc, /1 to 99/);
+  for (const track of [0, 1000, 2.5, "3", null, undefined]) assert.match(trackNumberErrors({ track }).track, /1 to 999/);
 });
 
 test("track names: disc only on a multi-disc album, empty brackets and slashes handled", () => {

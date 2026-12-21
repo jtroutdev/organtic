@@ -517,6 +517,7 @@ export const demoApi: MediaApi = {
   include: (fileId) => session.include(fileId),
   exclude: async (fileId, excluded) => session.exclude(fileId, excluded),
   setEpisode: (fileId, numbers) => session.setEpisode(fileId, numbers),
+  setTrack: (fileId, numbers) => session.setTrack(fileId, numbers),
   setNumbering: (key, numbering) => session.setNumbering(key, numbering),
   setOrdering: (key, id, keepNumbers) => session.setOrdering(key, id, keepNumbers),
   moveFiles: (fileIds, targetKey) => session.moveFiles(fileIds, targetKey),

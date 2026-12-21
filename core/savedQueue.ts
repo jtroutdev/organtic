@@ -1,4 +1,4 @@
-import type { Candidate, Catalogue, EpisodeNumbers, MediaKind } from "./types.ts";
+import type { Candidate, Catalogue, EpisodeNumbers, MediaKind, TrackNumbers } from "./types.ts";
 
 /**
  * The queue's choices as saved between runs: which files each group holds, the match a person
@@ -21,6 +21,8 @@ export interface SavedFile {
   included?: true;
   /** Season and episode numbers corrected by hand. */
   numbers?: EpisodeNumbers;
+  /** A track's disc and track number corrected by hand. */
+  track?: TrackNumbers;
 }
 
 /** The match a person confirmed for a group, and how its numbers are read. */
@@ -169,6 +171,13 @@ function readFile(value: unknown): SavedFile {
       season: count(numbers.season, "A season", true),
       episode: count(numbers.episode, "An episode", true),
       episodeEnd: count(numbers.episodeEnd, "A last episode", true),
+    };
+  }
+  if (file.track !== undefined) {
+    const track = record(file.track, "A track's numbers");
+    saved.track = {
+      disc: count(track.disc, "A disc", true),
+      track: count(track.track, "A track number", false) ?? 0,
     };
   }
   return saved;

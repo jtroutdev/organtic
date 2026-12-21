@@ -374,6 +374,18 @@ export interface QueueFile {
   excluded: boolean;
   /** The numbers read from the filename, or as corrected by hand. */
   numbers: EpisodeNumbers;
+  /**
+   * A track's disc and track number: of the release track it is placed on, otherwise as its
+   * tags and name say or as corrected by hand. Null for a video, or a track with no number.
+   */
+  track: TrackNumbers | null;
+}
+
+/** A track's place on an album, as given by hand. */
+export interface TrackNumbers {
+  /** Null when the album has one disc, or the disc is not known. */
+  disc: number | null;
+  track: number;
 }
 
 export interface EpisodeNumbers {
