@@ -11,6 +11,11 @@ withDefaults(
     unavailable?: boolean;
     /** The action it started is running: a turning mark before the label, and no response. */
     loading?: boolean;
+    /**
+     * Held up by work running elsewhere: no response and, after a moment, a turning mark in
+     * place of the label, at the same width.
+     */
+    busy?: boolean;
   }>(),
   { variant: "default", type: "button" },
 );
@@ -19,13 +24,13 @@ withDefaults(
 <template>
   <button
     class="btn"
-    :class="[variant === 'default' ? '' : variant, { off: unavailable, loading }]"
+    :class="[variant === 'default' ? '' : variant, { off: unavailable, loading, waiting: busy && !loading }]"
     :type="type"
-    :disabled="disabled || unavailable || loading"
-    :aria-busy="loading || undefined"
+    :disabled="disabled || unavailable || loading || busy"
+    :aria-busy="loading || busy || undefined"
   >
     <svg
-      v-if="loading"
+      v-if="loading || busy"
       class="spin"
       aria-hidden="true"
       viewBox="0 0 16 16"
@@ -50,7 +55,7 @@ withDefaults(
       stroke-linecap="round"
     >
       <path d="M8 3v10M3 8h10" /></svg
-    ><slot />
+    ><span v-if="$slots.default" class="text"><slot /></span>
   </button>
 </template>
 
@@ -72,8 +77,19 @@ withDefaults(
    figures keep their width as they count. */
 .btn.loading{opacity:1;cursor:progress;font-variant-numeric:tabular-nums}
 .spin{animation:spin var(--duration-pulse) linear infinite}
+/* A button held up by work elsewhere keeps its resting look and its width. After a moment, so a
+   wait too short to notice shows nothing, the label and any icon give way to the turning mark,
+   which sits where the label was. The label stays in the page, so the button keeps its name. */
+.btn.waiting{position:relative;opacity:1;cursor:progress}
+.btn.waiting>:not(.spin){animation:give-way var(--duration-fast) var(--duration-fast) forwards}
+.btn.waiting>.spin{position:absolute;animation:appear var(--duration-fast) var(--duration-fast) backwards,spin var(--duration-pulse) linear infinite}
 @keyframes spin{to{transform:rotate(1turn)}}
+@keyframes appear{from{opacity:0}}
+@keyframes give-way{to{opacity:0}}
 @media (prefers-reduced-motion:reduce){
   .spin{animation:none}
+  /* Still held back, but the mark stands still and nothing fades. */
+  .btn.waiting>:not(.spin){animation:give-way 0s var(--duration-fast) forwards}
+  .btn.waiting>.spin{animation:appear 0s var(--duration-fast) backwards}
 }
 </style>
