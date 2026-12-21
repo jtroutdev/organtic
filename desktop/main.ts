@@ -9,6 +9,7 @@ import {
   shell,
 } from "electron";
 import * as fs from "node:fs/promises";
+import { setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import path from "node:path";
 import { AnimeMap } from "../core/animeMap.ts";
 import { DiskAnswerStore } from "../core/answerStore.ts";
@@ -35,6 +36,12 @@ protocol.registerSchemesAsPrivileged([
     privileges: { standard: true, secure: true, supportFetchAPI: true },
   },
 ]);
+
+// A source with both an IPv4 and an IPv6 address is tried on one, then the other. Node gives
+// each try 250 ms before giving it up, and a connection to a source far away, such as
+// MusicBrainz in Germany, can take longer than that to open. On a network without IPv6 the
+// second try then fails at once, and a source that is there is reported as unreachable.
+setDefaultAutoSelectFamilyAttemptTimeout(2000);
 
 let mainWindow: BrowserWindow | undefined;
 
