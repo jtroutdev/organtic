@@ -410,7 +410,10 @@ function step(by: 1 | -1) {
   void edit(file);
   announce(`Problem ${to + 1} of ${list.length}: ${file.issue}`);
 }
-/** Once a problem is dealt with: on to the next one down the list, wrapping round. */
+/**
+ * Once a problem is dealt with: on to the next one down the list, wrapping round. The call that
+ * dealt with it returns only after the queue holds its result, so the list read here is current.
+ */
 async function onward(fileId: string) {
   await nextTick();
   const list = files.value;

@@ -77,6 +77,11 @@ export interface MediaApi {
   remove(keys: string | string[]): Promise<void>;
   clear(): Promise<void>;
   include(fileId: string): Promise<void>;
+  /**
+   * Leaves a file out of the batch or takes it back. This, `setEpisode` and `setTrack` resolve
+   * only once the update carrying their change has reached `onQueue`, so whoever awaits one
+   * reads the queue as the change left it.
+   */
   exclude(fileId: string, excluded: boolean): Promise<void>;
   setEpisode(fileId: string, numbers: EpisodeNumbers): Promise<void>;
   /** Corrects a track's disc and track number and places its album's files again. */

@@ -202,6 +202,8 @@ export class Session {
   /** The group order the last update gave. */
   private sentOrder: string[] = [];
   private flushPending = false;
+  /** Callers waiting for the update that carries their change; see `sent`. */
+  private awaitingSend: (() => void)[] = [];
   /** How many files are described before other work is let in. */
   private describeEvery: number;
 
@@ -427,6 +429,16 @@ export class Session {
   }
 
   /**
+   * Resolves once every change made so far has gone out in an update, at once when none is
+   * waiting. A correction made in the window resolves after this, so by the time the window
+   * hears its call has returned it has already applied the result.
+   */
+  private sent(): Promise<void> {
+    if (!this.flushPending) return Promise.resolve();
+    return new Promise((resolve) => this.awaitingSend.push(resolve));
+  }
+
+  /**
    * Describes the changed groups, a slice at a time, and sends them as one update. A group
    * that changes while other work runs between slices is described again, so the update
    * matches the queue as it is when it is sent.
@@ -470,6 +482,7 @@ export class Session {
       this.listsChanged = false;
     }
     this.onUpdate(update);
+    for (const resolve of this.awaitingSend.splice(0)) resolve();
   }
 
   // ---- Adding and removing ----
@@ -653,7 +666,7 @@ export class Session {
   }
 
   /** Leaves a file out of the next batch without removing it from its group. */
-  exclude(fileId: string, excluded: boolean) {
+  async exclude(fileId: string, excluded: boolean) {
     if (!this.files.has(fileId)) return;
     if (excluded) this.excluded.add(fileId);
     else this.excluded.delete(fileId);
@@ -661,6 +674,7 @@ export class Session {
     const group = owner === undefined ? undefined : this.groups.get(owner);
     if (group) this.changed(group);
     else this.changed();
+    await this.sent();
   }
 
   /**
@@ -751,6 +765,7 @@ export class Session {
     this.edited.set(fileId, { season, episode, episodeEnd });
     if (group.chosen === null) this.changed(group);
     else await this.resolve(group);
+    await this.sent();
   }
 
   /**
@@ -774,6 +789,7 @@ export class Session {
     this.editedTracks.set(fileId, { disc, track });
     if (group.chosen === null) this.changed(group);
     else await this.resolve(group);
+    await this.sent();
   }
 
   /** Has one group's folders created in another folder; null goes back to where its files were added from. */
