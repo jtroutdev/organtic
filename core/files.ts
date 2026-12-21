@@ -62,12 +62,15 @@ export type FileOps = Pick<typeof fs, "link" | "rename"> & {
 // What the system's own error codes mean to someone looking at their files.
 // Device and inode numbers are not compared: they change across remounts and are
 // synthesized on some network shares, which would make undo refuse untouched files.
+// Some SMB servers keep only the whole second of a file's modified time once the file has been
+// linked under a new name, so a time that has lost just its fraction of a second is unchanged.
+const sameTime = (now: number, then: number) => now === then || now === Math.floor(then / 1000) * 1000;
 const same = (stat: PlanStat | null, expected: Fingerprint) =>
   !!stat &&
   stat.isFile() &&
   !stat.isSymbolicLink() &&
   stat.size === expected.size &&
-  stat.mtimeMs === expected.mtimeMs;
+  sameTime(stat.mtimeMs, expected.mtimeMs);
 
 const extensionOf = (file: string) => path.extname(file).slice(1).toLowerCase();
 const isAudio = (file: string) => AUDIO_EXTENSIONS.includes(extensionOf(file));
@@ -114,12 +117,15 @@ class TagsLeftAlone extends Error {}
 /**
  * Writes a track's tags in place: the file must be the one previewed, with one name, and each
  * range must still hold what the preview read. Opening with "r+" neither creates nor truncates.
+ * `moved` is the file's link count just after this batch moved it there: some SMB servers keep
+ * the old name in a hidden recycle bin, or go on counting it, so the move alone can leave two.
  */
-async function writeTags(op: TagOperation) {
+async function writeTags(op: TagOperation, moved?: Links) {
   const before = await fs.lstat(op.target);
   if (!same(before, op.fingerprint))
     throw new TagsLeftAlone("The file changed since the preview, so its tags were left as they are.");
-  if (before.nlink > 1) throw new TagsLeftAlone(TAG_SKIPS.linked);
+  if (moved ? moved.before > 1 || before.nlink > moved.after : before.nlink > 1)
+    throw new TagsLeftAlone(TAG_SKIPS.linked);
   const handle = await fs.open(op.target, "r+");
   try {
     const opened = await handle.stat();
@@ -511,7 +517,13 @@ const LINK_UNSUPPORTED = new Set([
   "UNKNOWN",
 ]);
 
-async function noReplaceMove(op: Omit<MoveOperation, "type">, io: FileOps) {
+/** A moved file's link count before its move, and at its new name once the move is done. */
+interface Links {
+  before: number;
+  after: number;
+}
+
+async function noReplaceMove(op: Omit<MoveOperation, "type">, io: FileOps): Promise<Links> {
   const before = await fs.lstat(op.source);
   if (!same(before, op.fingerprint))
     throw new Error(`File changed since preview: ${op.source}`);
@@ -530,11 +542,12 @@ async function noReplaceMove(op: Omit<MoveOperation, "type">, io: FileOps) {
     if (await exists(op.target))
       throw new Error(`Destination already exists: ${op.target}`);
     await io.rename(op.source, op.target);
-    if (!same(await fs.lstat(op.target), op.fingerprint))
+    const renamed = await fs.lstat(op.target);
+    if (!same(renamed, op.fingerprint))
       throw new Error(
         "File changed during rename. Inspect the journal before recovery.",
       );
-    return;
+    return { before: before.nlink, after: renamed.nlink };
   }
   const sameFile = (stat: Stats) =>
     stat.dev === before.dev && stat.ino === before.ino;
@@ -546,6 +559,7 @@ async function noReplaceMove(op: Omit<MoveOperation, "type">, io: FileOps) {
       "File changed during rename. Inspect the journal before recovery.",
     );
   await fs.unlink(op.source);
+  return { before: before.nlink, after: (await fs.lstat(op.target)).nlink };
 }
 
 /** What `checkRoom` asks the system; tests replace these to stand in for a full or read-only disk. */
@@ -722,6 +736,8 @@ async function runPlan(
   let begun = -1;
   const warnings: string[] = [];
   const renamed: { from: string; to: string }[] = [];
+  // Each file this batch moved, by its new name, with its link counts for the tag write after.
+  const moves = new Map<string, Links>();
   const total = plan.operations.length;
   // Files this batch wrote whose contents may not be on the disk yet. Each is flushed before
   // the record that says it was written, so undo never finds one cut short.
@@ -758,10 +774,10 @@ async function runPlan(
         if (op.type === "rename" || op.type === "rmdir") await settle();
         let saved: { size: number; mtimeMs: number } | undefined;
         let skipped: string | undefined;
-        if (op.type === "move") await noReplaceMove(op, io);
+        if (op.type === "move") moves.set(op.target, await noReplaceMove(op, io));
         else if (op.type === "tag") {
           try {
-            saved = await writeTags(op);
+            saved = await writeTags(op, moves.get(op.target));
           } catch (error) {
             // The file stays where the batch put it, with the tags it had.
             if (!(error instanceof TagsLeftAlone)) throw error;
