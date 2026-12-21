@@ -408,6 +408,10 @@ export async function init() {
     if (update.lookups && !store.queue.lookups)
       announce(`Looking up ${plural(update.lookups.total, "group")}.`);
     if (!update.lookups && store.queue.lookups) announce("Lookups finished.");
+    // Said once as a wait begins; the footer counts it down for those who can see it.
+    const waiting = update.lookups?.waiting;
+    if (waiting && waiting.source !== store.queue.lookups?.waiting?.source)
+      announce(`${waiting.source} is busy. Lookups will carry on when it answers.`);
     // What is on screen in Preview must always match the queue it was built from. It is built
     // from confirmed groups only, so it is built again when one is added, changed or removed,
     // not for a lookup elsewhere in the queue.

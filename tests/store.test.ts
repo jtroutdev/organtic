@@ -329,3 +329,31 @@ test("a preview with problems, or one not on screen, is not applied", async () =
   assert.deepEqual(calls, []);
   assert.equal(store.batch, null);
 });
+
+test("a source's wait is announced once as it begins, and lookups say when they start and finish", async () => {
+  let sendUpdate: (update: QueueUpdate) => void = () => {};
+  fakeApi({ onQueue: ((listener: (update: QueueUpdate) => void) => (sendUpdate = listener)) as never });
+  await init();
+  store.queue.lookups = null;
+  const heard: string[] = [];
+  const said = async () => {
+    await settle();
+    heard.push(store.notice);
+  };
+  sendUpdate({ groups: [], lookups: { done: 0, total: 3, waiting: null } });
+  await said();
+  sendUpdate({ groups: [], lookups: { done: 0, total: 3, waiting: { source: "MusicBrainz", until: Date.now() + 2000 } } });
+  await said();
+  // The same source waiting longer is not said again; the footer counts it down.
+  store.notice = "";
+  sendUpdate({ groups: [], lookups: { done: 1, total: 3, waiting: { source: "MusicBrainz", until: Date.now() + 4000 } } });
+  await said();
+  sendUpdate({ groups: [], lookups: null });
+  await said();
+  assert.deepEqual(heard, [
+    "Looking up 3 groups.",
+    "MusicBrainz is busy. Lookups will carry on when it answers.",
+    "",
+    "Lookups finished.",
+  ]);
+});

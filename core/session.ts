@@ -180,6 +180,9 @@ export class Session {
   private plan: { plan: Plan; fileIds: string[] } | null = null;
   private manualGroups = 0;
   private run = newRun();
+  /** A source making every request to it wait, and when that ends; null when none is. */
+  private sourceWait: { source: string; until: number } | null = null;
+  private waitTimer: ReturnType<typeof setTimeout> | undefined;
   private waiting: LookupJob[] = [];
   private active = new Set<LookupJob>();
   private providers: Providers;
@@ -221,6 +224,7 @@ export class Session {
     this.onUpdate = options.onUpdate ?? (() => {});
     this.defer = options.defer ?? queueMicrotask;
     this.describeEvery = options.describeEvery ?? 2000;
+    this.providers.onWait?.((source, ms) => this.waitingFor(source, ms));
   }
 
   // ---- Reading ----
@@ -245,7 +249,25 @@ export class Session {
   }
 
   private lookups(): QueueState["lookups"] {
-    return this.run.total ? { done: this.run.done, total: this.run.total } : null;
+    return this.run.total ? { done: this.run.done, total: this.run.total, waiting: this.sourceWait } : null;
+  }
+
+  /**
+   * A source has made every request to it wait. Lookups say so until the wait ends, so a long
+   * one does not look like the app has stopped.
+   */
+  private waitingFor(source: string, ms: number) {
+    clearTimeout(this.waitTimer);
+    const wait = { source, until: Date.now() + ms };
+    this.sourceWait = wait;
+    this.waitTimer = setTimeout(() => {
+      if (this.sourceWait !== wait) return;
+      this.sourceWait = null;
+      if (this.run.total) this.send();
+    }, ms);
+    // A wait still to run out never keeps the process alive.
+    (this.waitTimer as { unref?: () => void }).unref?.();
+    if (this.run.total) this.send();
   }
 
   private cached(group: Group): QueueGroup {
