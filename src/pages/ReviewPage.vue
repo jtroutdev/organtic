@@ -619,7 +619,7 @@ async function search() {
                     </option>
                   </SelectInput></label
                 >
-                <ActionButton variant="primary" type="submit" :disabled="store.busy">
+                <ActionButton variant="primary" type="submit" :busy="store.busy">
                   Merge
                 </ActionButton>
               </template>
@@ -652,7 +652,7 @@ async function search() {
                     </option>
                   </SelectInput></label
                 >
-                <ActionButton variant="primary" type="submit" :disabled="busy">Merge</ActionButton>
+                <ActionButton variant="primary" type="submit" :busy="busy">Merge</ActionButton>
                 <ActionButton variant="quiet" @click="merging = false">Cancel</ActionButton>
               </form>
               <div v-else class="row actions">
@@ -660,7 +660,7 @@ async function search() {
                   v-if="others.length"
                   variant="quiet"
                   aria-label="Merge group into another"
-                  :disabled="store.busy"
+                  :busy="store.busy"
                   @click="startMerge"
                 >
                   Merge group
@@ -701,7 +701,7 @@ async function search() {
                   />
                   <!-- Albums have one source and one kind, so there is nothing to choose. -->
                   <SegmentedSet v-if="group.kind !== 'music'" v-model="kind" label="Type" :options="kinds" />
-                  <ActionButton type="submit" :disabled="busy">Search</ActionButton>
+                  <ActionButton type="submit" :busy="busy">Search</ActionButton>
                   <IssueText v-if="searchEmpty" id="search-error" bad role="alert"
                     >Enter {{ group.kind === "music" ? "an album" : "a title" }} to search for.</IssueText
                   >
