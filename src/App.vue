@@ -90,6 +90,8 @@ const SHORTCUTS: [keys: string[], action: string][] = [
   [[`${mod}+O`], "Add files"],
   [[`${mod}+Shift+O`], "Add folder"],
   [["Esc"], "Close an open form or clear the file selection"],
+  [[`${mod}+Plus`, `${mod}+Minus`], `Make the interface larger or smaller; so does the scroll wheel with ${mod} held`],
+  [[`${mod}+0`], "Put the interface back to its default size"],
   [["?"], "Show this list"],
 ];
 

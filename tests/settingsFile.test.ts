@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { DEFAULT_SETTINGS, mergeSettings } from "../core/settings.ts";
+import { DEFAULT_SETTINGS, mergeSettings, stepZoom, ZOOM_STEPS } from "../core/settings.ts";
 import { readSettings, writeSettings, UNREADABLE_NAME } from "../desktop/settingsFile.ts";
 
 async function folder(t: test.TestContext) {
@@ -63,4 +63,26 @@ test("a failed save leaves the saved settings as they were", async (t) => {
   await assert.rejects(writeSettings(path.join(blocked, "settings.json"), DEFAULT_SETTINGS));
   assert.deepEqual(await fs.readdir(blocked), ["settings.json"]);
   assert.deepEqual(await readSettings(file), { settings: custom });
+});
+
+test("the interface size is kept only when it is one of the steps", () => {
+  assert.equal(DEFAULT_SETTINGS.zoom, 100);
+  assert.equal(mergeSettings({ zoom: 125 }).zoom, 125);
+  for (const zoom of [0, 33, 101, 250, "125", null, Number.NaN])
+    assert.equal(mergeSettings({ zoom }, { ...DEFAULT_SETTINGS, zoom: 150 }).zoom, 150, String(zoom));
+  // Settings saved before the size was a setting take the default.
+  assert.equal(mergeSettings({ nfo: true }).zoom, 100);
+});
+
+test("the zoom keys step through the sizes and stop at either end", () => {
+  assert.equal(stepZoom(100, "in"), 110);
+  assert.equal(stepZoom(110, "in"), 125);
+  assert.equal(stepZoom(100, "out"), 90);
+  assert.equal(stepZoom(150, "reset"), 100);
+  assert.equal(stepZoom(ZOOM_STEPS[0], "out"), ZOOM_STEPS[0]);
+  assert.equal(stepZoom(ZOOM_STEPS.at(-1)!, "in"), ZOOM_STEPS.at(-1));
+  let zoom = ZOOM_STEPS[0] as number;
+  const seen = [zoom];
+  while (stepZoom(zoom, "in") !== zoom) seen.push((zoom = stepZoom(zoom, "in")));
+  assert.deepEqual(seen, [...ZOOM_STEPS]);
 });

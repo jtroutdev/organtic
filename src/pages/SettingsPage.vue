@@ -11,7 +11,7 @@ import {
   validateTemplate,
 } from "../../core/naming.ts";
 import type { Release } from "../../core/music.ts";
-import { BATCH_OPTIONS, type BatchOption } from "../../core/settings.ts";
+import { BATCH_OPTIONS, DEFAULT_ZOOM, ZOOM_STEPS, type BatchOption } from "../../core/settings.ts";
 import type { MediaLike, NamingPreset } from "../../core/types.ts";
 import ActionButton from "../components/ActionButton.vue";
 import CheckOption from "../components/CheckOption.vue";
@@ -177,6 +177,9 @@ const tokenNote = computed(
       none: "No token set",
     })[store.sources.tmdb],
 );
+// The zoom keys, named as the keyboard shortcuts list names them.
+const mod = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl";
+
 const sections = computed<[string, string, string, string][]>(() => [
   [
     "naming",
@@ -193,6 +196,7 @@ const sections = computed<[string, string, string, string][]>(() => [
     store.sources.tmdb === "none" ? "warn" : "ok",
   ],
   ["behaviour", "Adding and renaming", "Defaults for every batch", "ok"],
+  ["display", "Display", api.desktop ? `Interface at ${store.settings.zoom}%` : "Sized by the browser", "ok"],
   ["about", "About", `Version ${store.about.version}`, "ok"],
 ]);
 </script>
@@ -449,6 +453,32 @@ const sections = computed<[string, string, string, string][]>(() => [
             </option>
           </SelectInput>
         </FormField>
+      </template>
+
+      <template v-else-if="store.section === 'display'">
+        <h2 class="title">Display</h2>
+        <template v-if="api.desktop">
+          <FormField label="Interface size">
+            <SelectInput
+              :model-value="String(store.settings.zoom)"
+              :disabled="store.busy"
+              @update:model-value="saveSettings({ zoom: Number($event) })"
+            >
+              <option v-for="size in ZOOM_STEPS" :key="size" :value="String(size)">
+                {{ size }}%{{ size === DEFAULT_ZOOM ? " (default)" : "" }}
+              </option>
+            </SelectInput>
+          </FormField>
+          <p class="muted">
+            Text, controls and spacing change together. Anywhere in the app,
+            {{ mod }}+Plus and {{ mod }}+Minus change it a step, as does the
+            scroll wheel with {{ mod }} held, and {{ mod }}+0 puts it back to
+            {{ DEFAULT_ZOOM }}%.
+          </p>
+        </template>
+        <p v-else class="muted">
+          The browser preview is sized with the browser's own zoom.
+        </p>
       </template>
 
       <template v-else-if="store.section === 'about'">

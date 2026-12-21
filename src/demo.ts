@@ -522,6 +522,8 @@ export const demoApi: MediaApi = {
   },
   onQueue: (listener) => void listeners.push(listener),
   onProgress: (listener) => void progressListeners.push(listener),
+  // The browser zooms the preview itself.
+  onSettings: () => {},
   stop: async () => stopRunning(),
   // The preview keeps no log.
   showLog: async () => {},

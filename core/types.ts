@@ -564,6 +564,8 @@ export interface AppSettings {
   animeTitles: boolean;
   /** Place Kitsu matches in their TMDB or TVDB season using a downloaded community list. */
   animeSeasons: boolean;
+  /** The interface's size in percent, one of `ZOOM_STEPS`; 100 draws it at the size it was designed at. */
+  zoom: number;
 }
 
 export interface SourcesState {

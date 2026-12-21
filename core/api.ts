@@ -57,6 +57,11 @@ export interface MediaApi {
    */
   restoreQueue(): Promise<RestoreReport>;
   onQueue(listener: (update: QueueUpdate) => void): void;
+  /**
+   * Settings changed outside the window's own requests: the interface's size, from its keys or
+   * the scroll wheel. The browser preview never calls it; the browser's own zoom does that job.
+   */
+  onSettings(listener: (settings: AppSettings) => void): void;
   /** How far a running batch or undo has got, a few times a second while it runs. */
   onProgress(listener: (progress: BatchProgress) => void): void;
   /**

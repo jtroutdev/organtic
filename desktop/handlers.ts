@@ -20,7 +20,7 @@ import {
 } from "../core/files.ts";
 import type { HistoryCache } from "../core/files.ts";
 import type { Session } from "../core/session.ts";
-import { mergeSettings } from "../core/settings.ts";
+import { mergeSettings, stepZoom, type ZoomStep } from "../core/settings.ts";
 import type { MediaApi } from "../core/api.ts";
 import type { AppSettings } from "../core/types.ts";
 import type { AppLog } from "./appLog.ts";
@@ -52,7 +52,11 @@ export type Ipc = {
 
 /** The window the interface runs in: requests are trusted only from its main frame. */
 export type AppWindow = {
-  webContents: { mainFrame: unknown; send(channel: string, payload: unknown): void };
+  webContents: {
+    mainFrame: unknown;
+    send(channel: string, payload: unknown): void;
+    setZoomFactor(factor: number): void;
+  };
 };
 
 /** Dialogs, already tied to the window. */
@@ -96,12 +100,37 @@ export type HandlerOptions = {
 // argument is checked here before it is passed on, and the session and core check their own
 // invariants again: the browser preview drives the same core without this boundary.
 type Handlers = {
-  [K in Exclude<keyof MediaApi, "desktop" | "onQueue" | "onProgress" | "addDropped">]: MediaApi[K];
+  [K in Exclude<keyof MediaApi, "desktop" | "onQueue" | "onProgress" | "onSettings" | "addDropped">]: MediaApi[K];
 } & { addPaths(paths: string[]): Promise<void> };
 
 /** The file the last folder used is kept in, in the user data folder. */
 export const LAST_FOLDER_FILE = "last-folder";
 export const SETTINGS_FILE = "settings.json";
+
+/** What the desktop process does with the settings outside a request from the window. */
+export type SettingsControl = {
+  /** The settings as last saved. */
+  settings(): AppSettings;
+  /** Steps the interface's size, from its keys or the scroll wheel, saves it and tells the window. */
+  zoom(step: ZoomStep): Promise<void>;
+};
+
+/** The part of a key press Electron gives `before-input-event` that the zoom keys look at. */
+export type KeyInput = { type: string; key: string; code: string; control: boolean; meta: boolean; alt: boolean };
+
+/**
+ * Which zoom key, if any, a key press is: Ctrl (Command on macOS) with plus, minus or 0, on the
+ * main keys or the number pad, as a browser takes them. Shift is allowed, since plus is a
+ * shifted key on many layouts; Alt is not, so its shortcuts and typed characters are left alone.
+ */
+export function zoomKey(input: KeyInput, platform: string): ZoomStep | undefined {
+  if (input.type !== "keyDown" || input.alt) return undefined;
+  if (!(platform === "darwin" ? input.meta : input.control)) return undefined;
+  if (input.key === "=" || input.key === "+" || input.code === "NumpadAdd") return "in";
+  if (input.key === "-" || input.key === "_" || input.code === "NumpadSubtract") return "out";
+  if (input.key === "0" || input.code === "Numpad0") return "reset";
+  return undefined;
+}
 
 /**
  * Registers every request the window can make, as `media:<name>`. Each one is refused unless it
@@ -109,11 +138,20 @@ export const SETTINGS_FILE = "settings.json";
  * before it reaches the window. Electron is kept out, given as arguments, so this can be tested
  * with stand-ins.
  */
-export async function registerHandlers(options: HandlerOptions): Promise<void> {
+export async function registerHandlers(options: HandlerOptions): Promise<SettingsControl> {
   const { ipc, dialogs, shell, uiUrl, userData, journalDir, session, keys, log, guard } = options;
   const settingsFile = path.join(userData, SETTINGS_FILE);
   let settings = options.settings;
   let notice = options.notice;
+  // One write at a time, each of the settings as they are when it starts: a held zoom key
+  // saves many times a second, and two writes at once would share a temporary file.
+  let writing: Promise<void> = Promise.resolve();
+  const save = () => {
+    const done = writing.catch(() => {}).then(() => writeSettings(settingsFile, settings));
+    writing = done;
+    return done;
+  };
+  const showZoom = () => options.window()?.webContents.setZoomFactor(settings.zoom / 100);
 
   const register = <K extends keyof Handlers>(name: K, handler: Handlers[K]) =>
     ipc.handle(`media:${name}`, async (event, ...args) => {
@@ -370,10 +408,14 @@ export async function registerHandlers(options: HandlerOptions): Promise<void> {
     }),
   );
   register("saveSettings", async (input) => {
+    const before = settings;
     settings = mergeSettings(input, settings);
-    await writeSettings(settingsFile, settings);
+    await save();
     options.animeMap.enabled = settings.animeSeasons;
-    session.updateSettings(settings);
+    if (settings.zoom !== before.zoom) showZoom();
+    // The interface's size changes nothing in the queue, so it does not describe every group again.
+    if (JSON.stringify({ ...settings, zoom: 0 }) !== JSON.stringify({ ...before, zoom: 0 }))
+      session.updateSettings(settings);
     return settings;
   });
   register("setToken", async (token) => {
@@ -398,4 +440,17 @@ export async function registerHandlers(options: HandlerOptions): Promise<void> {
     if (!url) throw new Error("That page cannot be opened.");
     await shell.openExternal(url);
   });
+
+  return {
+    settings: () => settings,
+    async zoom(step) {
+      const zoom = stepZoom(settings.zoom, step);
+      if (zoom === settings.zoom) return;
+      settings = { ...settings, zoom };
+      showZoom();
+      options.window()?.webContents.send("media:settings", settings);
+      // The new size is already showing; a failed save is logged, and the next one tries again.
+      await save().catch((error: unknown) => log.error("Saving the interface size", error));
+    },
+  };
 }

@@ -19,7 +19,7 @@ import { Session } from "../core/session.ts";
 import { APP_SCHEME, APP_URL, serveApp } from "./appProtocol.ts";
 import { AppLog } from "./appLog.ts";
 import { ExitGuard } from "./exitGuard.ts";
-import { registerHandlers, SETTINGS_FILE } from "./handlers.ts";
+import { registerHandlers, SETTINGS_FILE, zoomKey } from "./handlers.ts";
 import { Keys } from "./keys.ts";
 import { QUEUE_FILE, QueueSaver, readQueue, UNREADABLE_QUEUE } from "./queueFile.ts";
 import { readSettings, UNREADABLE_NAME } from "./settingsFile.ts";
@@ -27,6 +27,8 @@ import type { BatchKind, ExitChoice } from "./exitGuard.ts";
 
 // Compiled to build/desktop/, so project files are two levels up.
 const root = path.join(import.meta.dirname, "../..");
+/** The least time between two steps of the interface's size from the scroll wheel. */
+const WHEEL_ZOOM_MS = 150;
 
 // Before the app is ready: the window's own scheme behaves like https, so the page is an
 // ordinary secure origin without the file: protocol's extra privileges.
@@ -182,7 +184,7 @@ async function start() {
   // Whatever is still waiting to be saved is written as the app goes.
   app.on("will-quit", () => queue?.flushNow());
 
-  await registerHandlers({
+  const control = await registerHandlers({
     ipc: ipcMain,
     dialogs: {
       showMessageBox: (options) => dialog.showMessageBox(mainWindow!, options),
@@ -221,6 +223,8 @@ async function start() {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        // The interface's size from Settings, from the first paint.
+        zoomFactor: control.settings().zoom / 100,
       },
     });
     mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -230,10 +234,27 @@ async function start() {
     mainWindow.webContents.session.setPermissionRequestHandler(
       (_contents, _permission, callback) => callback(false),
     );
-    // Without a View menu nothing opens devtools, so unpackaged runs get the
-    // usual shortcut back.
+    // The window has no View menu, so the zoom keys a browser has are handled here, on every
+    // platform and in every build, and the size they reach is saved as Settings' interface size.
+    // Holding Ctrl (Command on macOS) and turning the scroll wheel does the same.
+    const { webContents } = mainWindow;
+    webContents.on("before-input-event", (event, input) => {
+      const step = zoomKey(input, process.platform);
+      if (step) {
+        event.preventDefault();
+        void control.zoom(step);
+      }
+    });
+    // One turn of the wheel can arrive as two events, and a touchpad sends a stream of them, so
+    // the wheel takes one step at most every so often rather than one per event.
+    let wheeled = 0;
+    webContents.on("zoom-changed", (_event, direction) => {
+      if (Date.now() - wheeled < WHEEL_ZOOM_MS) return;
+      wheeled = Date.now();
+      void control.zoom(direction);
+    });
+    // Nor does anything open devtools, so unpackaged runs get the usual shortcut back.
     if (!app.isPackaged) {
-      const { webContents } = mainWindow;
       webContents.on("before-input-event", (event, input) => {
         if (
           input.type === "keyDown" &&

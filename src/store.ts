@@ -404,6 +404,10 @@ export async function init() {
     // A last report can arrive after the call it belongs to has returned.
     if (store.batch === progress.kind) store.progress = progress;
   });
+  // The interface's size, changed from its keys: Settings shows the size in use.
+  api.onSettings((settings) => {
+    store.settings = settings;
+  });
   api.onQueue((update) => {
     if (update.lookups && !store.queue.lookups)
       announce(`Looking up ${plural(update.lookups.total, "group")}.`);
