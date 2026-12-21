@@ -422,7 +422,7 @@ Two selection idioms, never mixed: the **accent tint with a 1px accent edge** ma
 
 **Note.** How a group was read and matched, in `body-sm` on the soft fill of the group's status tone, with the banner's radius and padding and no button. It takes a line of its own, as wide as the pane's content.
 
-**Match card.** Poster, title, year, fit and actions. An album's card adds one muted `body-sm` line of artist, format, country and track count between the title and the fit, since editions of one album share a title; it is cut off with a tooltip rather than wrapped. An album has no poster, so its card shows the kind's placeholder. The chosen card takes the accent edge and tint.
+**Match card.** Poster, title, year, fit and actions. An album's card adds one muted `body-sm` line of artist, format, country and track count between the title and the fit, since editions of one album share a title; it is cut off with a tooltip rather than wrapped. An album shows its cover from the Cover Art Archive in the poster's place, square and as wide as a poster: the release's own front image, or its release group's when the release has none, and the kind's placeholder when neither loads. The chosen card takes the accent edge and tint.
 
 **File row.** Before and after side by side in mono. The problem being worked on is tinted warning soft from edge to edge.
 

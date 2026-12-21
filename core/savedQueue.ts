@@ -231,6 +231,8 @@ function readCandidate(value: unknown): Candidate {
       disambiguation: text(album.disambiguation, "An album's note", true),
       date,
     };
+    if (album.releaseGroupId !== undefined)
+      candidate.album.releaseGroupId = uuid(album.releaseGroupId, "An album's release group");
   }
   for (const field of ["sourceUrl", "posterUrl", "backdropUrl", "posterThumbUrl"] as const)
     if (item[field] !== undefined) {

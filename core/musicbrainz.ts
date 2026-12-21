@@ -62,10 +62,23 @@ interface MbRelease {
   "artist-credit"?: ArtistCredit[];
   media?: MbMedium[];
   "cover-art-archive"?: { front?: boolean };
+  "release-group"?: { id?: string };
 }
 
 /** The Cover Art Archive's 500-pixel front image, always a JPEG, which redirects to archive.org. */
 export const coverUrlOf = (id: string) => `https://coverartarchive.org/release/${id}/front-500`;
+
+/**
+ * Where the window shows an album's cover: the release's own 250-pixel front image, and the
+ * release group's when the release has none, so an edition nobody scanned still shows its
+ * album's cover. A search does not say whether a release has a front image; one that is not
+ * there fails to load and the next is tried.
+ */
+export function coverArtOf(release: { id: string; releaseGroupId?: string }): { posterThumbUrl: string; posterUrl: string } {
+  const own = `https://coverartarchive.org/release/${release.id}/front-250`;
+  const group = releaseId(release.releaseGroupId);
+  return { posterThumbUrl: own, posterUrl: group ? `https://coverartarchive.org/release-group/${group}/front-250` : own };
+}
 
 const text = (value: unknown) => (typeof value === "string" ? value.trim().slice(0, 500) : "");
 const whole = (value: unknown, max: number) =>
@@ -119,6 +132,7 @@ function candidateOf(release: MbRelease): ReleaseCandidate | undefined {
     trackCount,
     disambiguation: text(release.disambiguation),
     sourceUrl: `https://${MUSICBRAINZ_HOST}/release/${id}`,
+    ...(releaseId(release["release-group"]?.id) ? { releaseGroupId: release["release-group"]!.id! } : {}),
   };
 }
 

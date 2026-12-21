@@ -1,6 +1,7 @@
 import { groupFiles, rankCandidates } from "./group.ts";
 import { assignTracks, groupAlbums, rankReleases, trackNumberErrors } from "./music.ts";
 import type { Release, ReleaseCandidate, TrackFile } from "./music.ts";
+import { coverArtOf } from "./musicbrainz.ts";
 import { nameOf } from "./naming.ts";
 // Paths are handled as text so this module needs nothing from Node.
 import { episodeNumberErrors } from "./parse.ts";
@@ -128,6 +129,7 @@ function albumCandidate(release: ReleaseCandidate, fit: string, weak: boolean): 
     year: release.year,
     overview: facts.join(" · "),
     sourceUrl: release.sourceUrl,
+    ...coverArtOf(release),
     album: {
       artist: release.artist,
       format: release.format,
@@ -135,6 +137,7 @@ function albumCandidate(release: ReleaseCandidate, fit: string, weak: boolean): 
       trackCount: release.trackCount,
       disambiguation: release.disambiguation,
       date: release.date,
+      ...(release.releaseGroupId ? { releaseGroupId: release.releaseGroupId } : {}),
     },
     fit,
     weak,
@@ -152,6 +155,7 @@ const releaseOf = (candidate: Candidate): ReleaseCandidate => ({
   trackCount: candidate.album?.trackCount ?? 0,
   disambiguation: candidate.album?.disambiguation ?? "",
   sourceUrl: candidate.sourceUrl ?? "",
+  ...(candidate.album?.releaseGroupId ? { releaseGroupId: candidate.album.releaseGroupId } : {}),
 });
 const messageOf = (error: unknown) =>
   error instanceof Error ? error.message : String(error);

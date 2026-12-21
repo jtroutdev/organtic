@@ -463,6 +463,24 @@ const reportProgress = (kind: BatchProgress["kind"]) => (done: number, total: nu
   progressListeners.forEach((listener) => listener({ kind, done, total }));
 /** Stops the batch or undo running in the preview. */
 let stopRunning = () => {};
+/**
+ * The preview contacts no source, the Cover Art Archive included, so an album's cover is stood
+ * in for by a plain square with a shade worked out from its address.
+ */
+const exampleCover = (address: string) => {
+  let hue = 0;
+  for (let at = 0; at < address.length; at++) hue = (hue + address.charCodeAt(at)) % 360;
+  const square = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1" fill="oklch(55% 0.12 ${hue})"/></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(square)}`;
+};
+function withExampleCovers<T extends { groups: QueueUpdate["groups"] }>(update: T): T {
+  const copy = structuredClone(update);
+  for (const group of copy.groups)
+    for (const candidate of group.candidates)
+      for (const field of ["posterUrl", "posterThumbUrl"] as const)
+        if (candidate[field]?.startsWith("https://coverartarchive.org/")) candidate[field] = exampleCover(candidate[field]);
+  return copy;
+}
 const providers = new Providers({ fetcher: catalogue });
 providers.setToken("example");
 let settings = DEFAULT_SETTINGS;
@@ -471,7 +489,10 @@ const session = new Session({
   providers,
   planner,
   settings,
-  onUpdate: (update) => listeners.forEach((listener) => listener(update)),
+  onUpdate: (update) => {
+    const shown = withExampleCovers(update);
+    listeners.forEach((listener) => listener(shown));
+  },
   // As the desktop app does: a burst of changes arrives as one update.
   defer: (flush) => setTimeout(flush, 16),
 });
@@ -488,7 +509,7 @@ export const demoApi: MediaApi = {
   async load() {
     void addExamples();
     return {
-      queue: session.state(),
+      queue: withExampleCovers(session.state()),
       settings,
       sources,
       about: { version: __APP_VERSION__, logFile: null },

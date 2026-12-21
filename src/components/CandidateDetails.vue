@@ -67,7 +67,12 @@ defineExpose({ open });
   <AppDialog ref="dialog" wide labelledby="details-title" @close="shown = null">
     <template v-if="detail">
       <div class="about">
-        <PosterImage large :src="detail.posterUrl" :thumb="detail.posterThumbUrl" />
+        <PosterImage
+          large
+          :square="detail.kind === 'music'"
+          :src="detail.posterUrl"
+          :thumb="detail.posterThumbUrl"
+        />
         <div>
           <h2 id="details-title" class="title">
             {{ detail.title }}

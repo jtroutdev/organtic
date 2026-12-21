@@ -61,6 +61,8 @@ export interface ReleaseCandidate {
   /** MusicBrainz's note telling apart releases of the same name, such as "deluxe edition". */
   disambiguation: string;
   sourceUrl: string;
+  /** The MusicBrainz ID of the release group, the album all its editions belong to. */
+  releaseGroupId?: string;
 }
 
 export interface ReleaseTrack {

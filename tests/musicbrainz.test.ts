@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { CatalogueClient } from "../core/catalogueClient.ts";
 import type { Fetcher } from "../core/catalogueClient.ts";
-import { MusicBrainzSource } from "../core/musicbrainz.ts";
+import { coverArtOf, MusicBrainzSource } from "../core/musicbrainz.ts";
 import type { AnswerStore } from "../core/types.ts";
 
 const RELEASE = "0a9c3b6e-1c2d-4e5f-8a7b-123456789abc";
@@ -64,6 +64,31 @@ test("a search asks for both phrases with a contact in the User-Agent, and keeps
   await mb.search({ album: 'Say "Hi"', artist: "A\\B" });
   assert.equal(asked.length, 1);
   assert.deepEqual(await mb.search({ album: "  " }), []);
+});
+
+test("a release's group is kept only as a MusicBrainz ID, and gives the cover shown when the release has none", async () => {
+  const GROUP = "22222222-2222-4222-8222-222222222222";
+  const mb = source(async () =>
+    Response.json({
+      releases: [
+        { id: RELEASE, title: "Album", "release-group": { id: GROUP } },
+        { id: track(1), title: "Single", "release-group": { id: "../../evil" } },
+      ],
+    }),
+  );
+  const [album, single] = await mb.search({ album: "Album" });
+  assert.equal(album?.releaseGroupId, GROUP);
+  assert.equal(single?.releaseGroupId, undefined);
+  assert.deepEqual(coverArtOf(album!), {
+    posterThumbUrl: `https://coverartarchive.org/release/${RELEASE}/front-250`,
+    posterUrl: `https://coverartarchive.org/release-group/${GROUP}/front-250`,
+  });
+  assert.deepEqual(coverArtOf(single!), {
+    posterThumbUrl: `https://coverartarchive.org/release/${track(1)}/front-250`,
+    posterUrl: `https://coverartarchive.org/release/${track(1)}/front-250`,
+  });
+  // A group ID that is not one is never put into an address.
+  assert.equal(coverArtOf({ id: RELEASE, releaseGroupId: "x/../y" }).posterUrl, `https://coverartarchive.org/release/${RELEASE}/front-250`);
 });
 
 test("a search that finds nothing is asked again as loose words, without text in brackets", async () => {
