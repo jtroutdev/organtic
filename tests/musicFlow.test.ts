@@ -312,6 +312,35 @@ test("a confirmed album is saved and restored with its release", async (t) => {
   assert.throws(() => readSavedQueue(broken), /id could not be read/);
 });
 
+test("a disc and track given by hand return once the window has the result", async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "organtic-music-")));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(dir, "01.flac"), flac({ ...TAGS, TITLE: "Airbag", TRACKNUMBER: 1 }));
+  await fs.writeFile(path.join(dir, "01b.flac"), flac({ ...TAGS, TITLE: "Track", TRACKNUMBER: 1 }));
+  const window: QueueState = { groups: [], skipped: [], unread: [], lookups: null };
+  const session = new Session({
+    providers: new Providers({ fetcher: musicbrainz([]), limits: {} }),
+    settings: mergeSettings({}),
+    planner: { createPlan, applyPlan: () => Promise.reject(new Error("not used")) },
+    onUpdate: (update) => applyQueueUpdate(window, update),
+    // As the desktop app does: updates wait about a frame.
+    defer: (flush) => setTimeout(flush, 16),
+  });
+  await session.addFiles(await scanPaths([dir], { audio: true }));
+  await session.choose(session.state().groups[0]!.key, 0);
+  for (let tries = 0; tries < 200 && JSON.stringify(window) !== JSON.stringify(session.state()); tries++)
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  const second = () => window.groups[0]!.files.find((file) => file.source.endsWith("01b.flac"))!;
+  assert.equal(second().issue, "Another file is already track 1.");
+  // Nothing is awaited between the call and reading what the window holds.
+  await session.setTrack(second().id, { disc: null, track: 2 });
+  assert.equal(second().issue, null);
+  assert.equal(second().label, "02");
+  await session.setTrack(second().id, { disc: null, track: 7 });
+  assert.equal(second().issue, "This release has no track 7.");
+  assert.deepEqual(window, session.state());
+});
+
 test("two files on one track: a disc and track given by hand moves one, and is saved with the queue", async (t) => {
   const { session, album, asked } = await setup(t, {
     "Rip/01.flac": flac({ ...TAGS, TITLE: "Airbag", TRACKNUMBER: 1 }),

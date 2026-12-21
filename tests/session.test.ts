@@ -873,6 +873,41 @@ test("updates carry only what changed, and a burst of changes goes out as one", 
   assert.deepEqual(window, { groups: [], skipped: [], unread: [], lookups: null });
 });
 
+test("correcting numbers and leaving a file out return once the window has the result", async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "organtic-")));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  for (const name of ["Severance.S01E01.mkv", "Severance.S01E09.mkv"])
+    await fs.writeFile(path.join(dir, name), name);
+  const providers = new Providers({ fetcher: tmdb });
+  providers.setToken("test");
+  const window: QueueState = { groups: [], skipped: [], unread: [], lookups: null };
+  const session = new Session({
+    providers,
+    settings: DEFAULT_SETTINGS,
+    planner: { createPlan, applyPlan: (plan) => applyPlan(plan, path.join(dir, ".journals")) },
+    onUpdate: (update) => applyQueueUpdate(window, update),
+    // As the desktop app does: updates wait about a frame.
+    defer: (flush) => setTimeout(flush, 16),
+  });
+  await session.addFiles(await scanPaths([dir]));
+  for (let tries = 0; tries < 200 && JSON.stringify(window) !== JSON.stringify(session.state()); tries++)
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  const shown = () => window.groups[0]!.files.find((file) => file.source.endsWith("E09.mkv"))!;
+  assert.match(shown().issue!, /episode 9 was not found/);
+
+  // Nothing is awaited between the call and reading what the window holds.
+  await session.setEpisode(shown().id, { season: 1, episode: 2, episodeEnd: null });
+  assert.equal(shown().issue, null);
+  assert.equal(shown().label, "S01E02");
+  await session.setEpisode(shown().id, { season: 1, episode: 9, episodeEnd: null });
+  assert.match(shown().issue!, /episode 9 was not found/);
+  await session.exclude(shown().id, true);
+  assert.equal(shown().excluded, true);
+  await session.exclude(shown().id, false);
+  assert.equal(shown().excluded, false);
+  assert.deepEqual(window, session.state());
+});
+
 test("a change to many groups is described a slice at a time and sent once, as the queue is when sent", async (t) => {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "organtic-")));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
