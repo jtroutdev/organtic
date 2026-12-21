@@ -46,6 +46,8 @@ export interface AlbumInfo {
   trackCount: number;
   disambiguation: string;
   date: string | null;
+  /** The MusicBrainz release group, whose cover stands in when the release has none. */
+  releaseGroupId?: string;
 }
 
 export interface Candidate {

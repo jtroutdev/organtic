@@ -72,7 +72,7 @@ As read on 19 December 2026:
 - Non-commercial use of the web service is free; commercial use is pointed to MetaBrainz's commercial plans. **This is not settled** for this project: the pages do not define non-commercial, which bears on any paid or donation-supported distribution, as TMDB's terms do.
 - No limit on keeping returned data was found. The app keeps answers in memory for an hour, as it does for every source.
 
-Album covers come from the [Cover Art Archive](https://coverartarchive.org), a joint project of MetaBrainz and the Internet Archive, which serves each image from `archive.org`. Its API page, read on 19 December 2026, states no rate limit, no User-Agent requirement and no licence for the images; they remain their rights holders', and the app saves one beside the person's own copy of the album only when artwork is turned on. No image is bundled.
+Album covers come from the [Cover Art Archive](https://coverartarchive.org), a joint project of MetaBrainz and the Internet Archive, which serves each image from `archive.org`. Its API page, read on 19 December 2026, states no rate limit, no User-Agent requirement and no licence for the images; they remain their rights holders'. The window shows them on an album's match cards, fetched by the person's computer as they are looked at, and the app saves one beside the person's own copy of the album only when artwork is turned on. No image is bundled.
 
 Music is not yet reachable from the app; these terms apply once it is.
 

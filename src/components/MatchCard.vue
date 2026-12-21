@@ -23,6 +23,7 @@ defineEmits<{ use: []; details: [] }>();
       :src="candidate.posterUrl"
       :thumb="candidate.posterThumbUrl"
       :placeholder="{ tv: 'TV', movie: 'FILM', music: 'MUSIC' }[candidate.kind]"
+      :square="candidate.kind === 'music'"
       lazy
     />
     <strong v-tip.clipped="candidate.title"

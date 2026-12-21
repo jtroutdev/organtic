@@ -11,6 +11,8 @@ const props = defineProps<{
   lazy?: boolean;
   /** Twice the size, for a dialog. */
   large?: boolean;
+  /** As tall as it is wide, for an album's cover. */
+  square?: boolean;
 }>();
 // Posters are shown small. TMDB and TVmaze serve a reduced size at a predictable address.
 const small = computed(
@@ -33,18 +35,19 @@ const shown = computed(() => (failed.value ? props.src : small.value));
   <img
     v-if="src && (failed === 0 || (failed === 1 && small !== src))"
     class="poster"
-    :class="{ large }"
+    :class="{ large, square }"
     :src="shown"
     alt=""
     :loading="lazy ? 'lazy' : undefined"
     referrerpolicy="no-referrer"
     @error="failed++"
   />
-  <span v-else-if="placeholder" class="poster" :class="{ large }" aria-hidden="true">{{ placeholder }}</span>
+  <span v-else-if="placeholder" class="poster" :class="{ large, square }" aria-hidden="true">{{ placeholder }}</span>
 </template>
 
 <style scoped>
 .poster{width:var(--size-poster);aspect-ratio:2/3;border-radius:var(--radius-sm);object-fit:cover;background:var(--color-surface-raised)}
 span.poster{display:grid;place-items:center;font:var(--font-code-sm);letter-spacing:var(--tracking-code);color:var(--color-on-surface-muted)}
+.poster.square{aspect-ratio:1}
 .poster.large{width:calc(2 * var(--size-poster));background:var(--color-surface)}
 </style>

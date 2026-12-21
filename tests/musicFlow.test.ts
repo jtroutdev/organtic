@@ -86,8 +86,16 @@ const releaseJson = (id: string, titles: string[]) => ({
     },
   ],
 });
-const RELEASES: Record<string, ReturnType<typeof releaseJson> & { "cover-art-archive"?: { front: boolean } }> = {
-  [STANDARD]: { ...releaseJson(STANDARD, ["Airbag", "Paranoid Android"]), "cover-art-archive": { front: true } },
+const GROUP = "44444444-4444-4444-8444-444444444444";
+const RELEASES: Record<
+  string,
+  ReturnType<typeof releaseJson> & { "cover-art-archive"?: { front: boolean }; "release-group"?: { id: string } }
+> = {
+  [STANDARD]: {
+    ...releaseJson(STANDARD, ["Airbag", "Paranoid Android"]),
+    "cover-art-archive": { front: true },
+    "release-group": { id: GROUP },
+  },
   [DELUXE]: releaseJson(DELUXE, ["Airbag", "Paranoid Android", "Polyethylene"]),
 };
 
@@ -172,6 +180,14 @@ test("an album is matched to the edition with its track count, previewed, applie
   assert.equal(group.candidates[0]!.id, STANDARD);
   assert.equal(group.candidates[0]!.provider, "musicbrainz");
   assert.equal(group.candidates[0]!.overview, "Radiohead · CD · GB · 2 tracks");
+  // Each edition shows its own cover, and its album's when it has none; one with no known album, only its own.
+  assert.deepEqual(
+    group.candidates.map(({ posterThumbUrl, posterUrl }) => [posterThumbUrl, posterUrl]),
+    [
+      [`https://coverartarchive.org/release/${STANDARD}/front-250`, `https://coverartarchive.org/release-group/${GROUP}/front-250`],
+      [`https://coverartarchive.org/release/${DELUXE}/front-250`, `https://coverartarchive.org/release/${DELUXE}/front-250`],
+    ],
+  );
   assert.match(group.reason, /Exact title, 2 of 2 tracks\./);
   assert.deepEqual(
     group.files.map((file) => [file.label, file.target]),
@@ -302,6 +318,7 @@ test("a confirmed album is saved and restored with its release", async (t) => {
   const restored = again.state().groups[0]!;
   assert.equal(restored.status, "confirmed");
   assert.equal(restored.candidates[0]!.album?.artist, "Radiohead");
+  assert.equal(restored.candidates[0]!.posterUrl, `https://coverartarchive.org/release-group/${GROUP}/front-250`);
   assert.deepEqual(restored.files.map((file) => file.target), [
     "Radiohead/OK Computer (1997)/01 - Airbag.flac",
     "Radiohead/OK Computer (1997)/02 - Paranoid Android.flac",
@@ -310,6 +327,10 @@ test("a confirmed album is saved and restored with its release", async (t) => {
   const broken = structuredClone(saved);
   broken.groups[0]!.match!.candidate.id = 42;
   assert.throws(() => readSavedQueue(broken), /id could not be read/);
+  // So must its release group, which goes into a cover's address.
+  const strayGroup = structuredClone(saved);
+  strayGroup.groups[0]!.match!.candidate.album!.releaseGroupId = "../../evil";
+  assert.throws(() => readSavedQueue(strayGroup), /release group could not be read/);
 });
 
 test("a disc and track given by hand return once the window has the result", async (t) => {
