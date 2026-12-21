@@ -65,24 +65,40 @@ test("folders above the import are not read for an artist or album", () => {
   assert.deepEqual([album.artist, album.album], [null, "Album"]);
 });
 
-test("an album artist keeps an album's discs together; without one a folder does", () => {
+test("an album is its name within one folder, with the disc folders of one album folder together", () => {
   const groups = groupAlbums([
-    file("a1", "/music/Artist/Album/CD1/01 One.flac", { albumArtist: "Artist", album: "Album" }),
-    file("a2", "/music/Artist/Album/CD2/01 Two.flac", { albumArtist: "Artist", album: "Album" }),
+    file("a1", "/music/Artist/Album/CD1/01 One.flac", { albumArtist: "Artist", album: "Album", disc: 1 }),
+    // A bonus disc tagged with a name of its own stays with its album, which the first disc names.
+    file("a2", "/music/Artist/Album/CD2/01 Two.flac", { albumArtist: "Artist", album: "Album (Bonus Disc)", disc: 2, year: 2008 }),
+    file("a3", "/music/Artist/Album/CD 3/01 Three.flac", { albumArtist: "Artist", album: "Album" }),
     // A compilation with no album artist: one album, not one per track artist.
     file("c1", "/music/Hits/01 A.mp3", { artist: "Singer A", album: "Hits" }),
     file("c2", "/music/Hits/02 B.mp3", { artist: "Singer B", album: "Hits" }),
-    // The same album name in another folder is another album.
+    // The same album name in another folder is another album, album artist or not: a single
+    // tagged with its album's name does not join the album.
     file("d1", "/music/Other/Hits/01 C.mp3", { artist: "Singer C", album: "Hits" }),
+    file("s1", "/music/Artist/Single/01 Song.mp3", { albumArtist: "Artist", album: "Album" }),
+    // Two albums in one folder stay two.
+    file("m1", "/music/Mixed/01 X.mp3", { albumArtist: "Artist", album: "First" }),
+    file("m2", "/music/Mixed/01 Y.mp3", { albumArtist: "Artist", album: "Second" }),
   ]);
   assert.deepEqual(
     groups.map((group) => [group.artist, group.album, group.fileIds]),
     [
-      ["Artist", "Album", ["a1", "a2"]],
+      ["Artist", "Album", ["a1", "a2", "a3"]],
+      ["Artist", "Album", ["s1"]],
+      ["Artist", "First", ["m1"]],
+      ["Artist", "Second", ["m2"]],
       ["Singer C", "Hits", ["d1"]],
       ["Various Artists", "Hits", ["c1", "c2"]],
     ],
   );
+  // Whichever disc is read first, the lowest names the album.
+  const [late] = groupAlbums([
+    file("b2", "/music/Artist/Album/CD2/01 Two.flac", { albumArtist: "Artist", album: "Album (Bonus Disc)", disc: 2, year: 2008 }),
+    file("b1", "/music/Artist/Album/CD1/01 One.flac", { albumArtist: "Artist", album: "Album", disc: 1, year: 1998 }),
+  ]);
+  assert.deepEqual([late?.album, late?.year, late?.fileIds], ["Album", 1998, ["b2", "b1"]]);
 });
 
 test("a group names its release only when every file agrees on it", () => {

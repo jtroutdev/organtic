@@ -201,44 +201,60 @@ export function trackHints(path: string, root: string, tags: AudioTags): TrackHi
 }
 
 /**
- * Collects tracks into albums. With an album artist, an album is that artist's album wherever
- * its discs sit. Without one, an album is its name within one folder: grouping by each track's
- * own artist would split a compilation into as many albums as it has artists, which is the very
- * thing a media server shows wrongly.
+ * Collects tracks into albums by folder. An album is its name within one folder, so a single or
+ * a set of B-sides whose tags name the album is not pulled into it from another folder, and a
+ * compilation is not split by its track artists. The disc folders of one album folder ("CD 1",
+ * "Disc 2") are one album whatever their tags call each disc, named as the lowest disc names
+ * it, so a bonus disc tagged "Album (Bonus Disc)" stays with its album. Two folders that are one
+ * album without disc folder names stay apart, to be merged by hand.
  */
 export function groupAlbums(files: TrackFile[]): AlbumGroup[] {
-  const groups = new Map<string, { group: AlbumGroup; artists: Set<string>; releases: Set<string | null> }>();
-  for (const { id, hints } of files) {
+  const groups = new Map<
+    string,
+    { group: AlbumGroup; artists: Set<string>; albumArtists: Set<string>; releases: Set<string | null>; disc: number }
+  >();
+  for (const { id, path, hints } of files) {
     const album = hints.album ? normalizeTitle(hints.album) : "";
+    const inDiscFolder = folderOf(path) !== hints.albumFolder;
     const key = !album
       ? `album:?:${id}`
-      : hints.albumArtist
-        ? `album:${normalizeTitle(hints.albumArtist)}:${album}`
+      : inDiscFolder
+        ? `album:@${hints.albumFolder}:discs`
         : `album:@${hints.albumFolder}:${album}`;
+    const disc = hints.disc ?? Number.MAX_SAFE_INTEGER;
     let entry = groups.get(key);
     if (!entry) {
       entry = {
         group: {
           key,
           album: hints.album ?? hints.title,
-          artist: hints.albumArtist,
+          artist: null,
           year: hints.year,
           releaseId: null,
           fileIds: [],
         },
         artists: new Set(),
+        albumArtists: new Set(),
         releases: new Set(),
+        disc,
       };
       groups.set(key, entry);
+    } else if (disc < entry.disc && hints.album) {
+      // The lowest disc names the album: "Album", not its bonus disc's "Album (Bonus Disc)".
+      entry.disc = disc;
+      entry.group.album = hints.album;
+      entry.group.year = hints.year ?? entry.group.year;
     }
     entry.group.fileIds.push(id);
     entry.group.year ??= hints.year;
     if (hints.artist) entry.artists.add(hints.artist);
+    if (hints.albumArtist) entry.albumArtists.add(hints.albumArtist);
     entry.releases.add(hints.releaseId);
   }
   return [...groups.values()]
-    .map(({ group, artists, releases }) => {
-      if (!group.artist && artists.size) group.artist = artists.size === 1 ? [...artists][0]! : VARIOUS;
+    .map(({ group, artists, albumArtists, releases }) => {
+      const named = albumArtists.size ? albumArtists : artists;
+      if (named.size) group.artist = named.size === 1 ? [...named][0]! : VARIOUS;
       const [release] = releases;
       if (releases.size === 1 && release) group.releaseId = release;
       return group;

@@ -10,8 +10,14 @@ const BASE = `https://${MUSICBRAINZ_HOST}/ws/2/`;
  */
 const USER_AGENT = "Organtic/0.1 ( https://github.com/jtroutdev/organtic )";
 const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-/** How many times a request answered with 503, MusicBrainz's word for too fast, is tried. */
-const ATTEMPTS = 3;
+/**
+ * How many times a request answered with 503 is tried. MusicBrainz says 503 both to a client
+ * going too fast and, in bursts, to everyone when it is overloaded, so the waits between tries
+ * grow to about a minute in all before an album is left unmatched.
+ */
+const ATTEMPTS = 6;
+/** The longest single wait between tries. */
+const LONGEST_WAIT = 30000;
 
 /** A MusicBrainz ID, checked before it goes into an address; undefined if it is not one. */
 export const releaseId = (value: unknown): string | undefined =>
@@ -71,6 +77,17 @@ function formatOf(media: MbMedium[] | undefined): string {
 
 /** A value Lucene reads as one quoted phrase, whatever it holds. */
 const phrase = (value: string) => `"${value.replace(/[\\"]/g, "\\$&")}"`;
+/**
+ * A value Lucene reads as loose words, any of which may match, with its operators escaped and
+ * in lower case, so a title with "AND" or "NOT" in it is not read as an operator. Text in
+ * brackets, such as "(Remastered)" or "[Original Soundtrack]", is left out unless it is all
+ * there is.
+ */
+function words(value: string): string {
+  const bare = value.replace(/\s*[([{][^)\]}]*[)\]}]/g, " ").trim() || value;
+  const escaped = bare.replace(/[+\-&|!(){}[\]^"~*?:\\/]/g, "\\$&").replace(/\s+/g, " ").trim();
+  return `(${escaped.toLowerCase()})`;
+}
 
 function candidateOf(release: MbRelease): ReleaseCandidate | undefined {
   const id = releaseId(release.id);
@@ -131,8 +148,8 @@ export class MusicBrainzSource {
       }
       if ((response.status === 503 || response.status === 429) && attempt < ATTEMPTS - 1) {
         await response.body?.cancel();
-        // Too fast: every request to MusicBrainz waits, and longer each time.
-        this.client.pause(url.hostname, 2000 * 2 ** attempt);
+        // Too fast or overloaded: every request to MusicBrainz waits, and longer each time.
+        this.client.pause(url.hostname, Math.min(LONGEST_WAIT, 2000 * 2 ** attempt));
         continue;
       }
       if (!response.ok) {
@@ -159,15 +176,27 @@ export class MusicBrainzSource {
     throw new Error("MusicBrainz is busy. Wait a moment and try again.");
   }
 
-  /** Releases that could be the album, in MusicBrainz's order of relevance. */
+  /**
+   * Releases that could be the album, in MusicBrainz's order of relevance. The album and artist
+   * are asked for as exact phrases first. When that finds nothing, they are asked for again as
+   * loose words without any text in brackets, which finds "10 000 Hz Legend" for "10000 Hz
+   * Legend" and "The Virgin Suicides" for "The Virgin Suicides [Original Soundtrack]"; the
+   * ranking then weighs how well each fits.
+   */
   async search(input: { album: string; artist?: string | null }): Promise<ReleaseCandidate[]> {
     const album = text(input.album);
     if (!album) return [];
     const artist = text(input.artist);
-    const query = [`release:${phrase(album)}`, artist ? `artist:${phrase(artist)}` : ""].filter(Boolean).join(" AND ");
-    const data = await this.request<{ releases?: MbRelease[] }>("release/", { query, limit: "25" });
-    const releases = Array.isArray(data.releases) ? data.releases : [];
-    return releases.flatMap((release) => candidateOf(release) ?? []);
+    const ask = async (query: string) => {
+      const data = await this.request<{ releases?: MbRelease[] }>("release/", { query, limit: "25" });
+      const releases = Array.isArray(data.releases) ? data.releases : [];
+      return releases.flatMap((release) => candidateOf(release) ?? []);
+    };
+    const exact = await ask(
+      [`release:${phrase(album)}`, artist ? `artist:${phrase(artist)}` : ""].filter(Boolean).join(" AND "),
+    );
+    if (exact.length) return exact;
+    return ask([`release:${words(album)}`, artist ? `artist:${words(artist)}` : ""].filter(Boolean).join(" AND "));
   }
 
   /** One release with every track of every medium, in order. */
