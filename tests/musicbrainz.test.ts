@@ -7,9 +7,14 @@ import { MusicBrainzSource } from "../core/musicbrainz.ts";
 const RELEASE = "0a9c3b6e-1c2d-4e5f-8a7b-123456789abc";
 const track = (n: number) => `11111111-1111-4111-8111-${String(n).padStart(12, "0")}`;
 
-function source(fetcher: Fetcher) {
-  // No real waiting: the rate limit's sleeps return at once.
-  return new MusicBrainzSource(new CatalogueClient({ fetcher, sleep: async () => {} }));
+function source(fetcher: Fetcher, waits: number[] = []) {
+  // No real waiting: a sleep moves a clock of the test's own, and is noted in `waits`.
+  let clock = 0;
+  const sleep = async (ms: number) => {
+    waits.push(ms);
+    clock += ms;
+  };
+  return new MusicBrainzSource(new CatalogueClient({ fetcher, sleep, now: () => clock }));
 }
 
 test("a search asks for both phrases with a contact in the User-Agent, and keeps only usable releases", async () => {
@@ -60,6 +65,26 @@ test("a search asks for both phrases with a contact in the User-Agent, and keeps
   assert.deepEqual(await mb.search({ album: "  " }), []);
 });
 
+test("a search that finds nothing is asked again as loose words, without text in brackets", async () => {
+  const queries: string[] = [];
+  const mb = source(async (url) => {
+    const query = url.searchParams.get("query")!;
+    queries.push(query);
+    return Response.json({ releases: queries.length === 1 ? [] : [{ id: RELEASE, title: "The Album", "artist-credit": [{ name: "Artist" }] }] });
+  });
+  const found = await mb.search({ album: "The Album [Original Soundtrack] (Remastered)", artist: "Artist AND Friend: Live!" });
+  assert.deepEqual(found.map((release) => release.title), ["The Album"]);
+  assert.deepEqual(queries, [
+    'release:"The Album [Original Soundtrack] (Remastered)" AND artist:"Artist AND Friend: Live!"',
+    // Lower case, so "AND" is a word and not an operator; Lucene's other operators escaped.
+    "release:(the album) AND artist:(artist and friend\\: live\\!)",
+  ]);
+  // A name that is all brackets keeps them, escaped.
+  queries.length = 0;
+  await mb.search({ album: "[4 Tracks]" });
+  assert.deepEqual(queries, ['release:"[4 Tracks]"', "release:(\\[4 tracks\\])"]);
+});
+
 test("a release lookup gives every track of every medium, in order", async () => {
   const mb = source(async (url) => {
     assert.equal(url.pathname, `/ws/2/release/${RELEASE}`);
@@ -105,13 +130,25 @@ test("a release lookup gives every track of every medium, in order", async () =>
   assert.equal((await bare.release(RELEASE)).coverUrl, null);
 });
 
-test("503 is waited out a few times, then reported as busy; other failures say what happened", async () => {
+test("503 is waited out for about a minute, then reported as busy; other failures say what happened", async () => {
   let calls = 0;
-  const busyOnce = source(async () => (++calls === 1 ? new Response("", { status: 503 }) : Response.json({ releases: [] })));
-  assert.deepEqual(await busyOnce.search({ album: "Album" }), []);
+  const busyOnce = source(async () =>
+    ++calls === 1 ? new Response("", { status: 503 }) : Response.json({ id: RELEASE, title: "Album", media: [] }),
+  );
+  assert.equal((await busyOnce.release(RELEASE)).id, RELEASE);
   assert.equal(calls, 2);
-  const busy = source(async () => new Response("", { status: 503 }));
-  await assert.rejects(busy.search({ album: "Album" }), /MusicBrainz is busy/);
+  calls = 0;
+  const waits: number[] = [];
+  const busy = source(async () => {
+    calls++;
+    return new Response("", { status: 503 });
+  }, waits);
+  await assert.rejects(busy.release(RELEASE), /MusicBrainz is busy/);
+  assert.equal(calls, 6);
+  // No wait is over 30 seconds, and they come to about a minute in all.
+  const total = waits.reduce((sum, ms) => sum + ms, 0);
+  assert.ok(Math.max(...waits) <= 30000);
+  assert.ok(total >= 55000 && total <= 70000, `waited ${total} ms`);
   const missing = source(async () => new Response("", { status: 404 }));
   await assert.rejects(missing.release(RELEASE), /no release with that ID/);
   const offline = source(async () => {
