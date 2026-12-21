@@ -127,9 +127,17 @@ const FILMS = [
   { id: 2103, title: "Solaris", release_date: "2002-11-27", overview: "Steven Soderbergh. A psychologist investigates a crew's strange behaviour above Solaris." },
 ];
 
+// `?busy=N` has MusicBrainz answer its first N requests as busy, to see how lookups show the wait.
+let busyLeft =
+  Number(new URLSearchParams((globalThis as { location?: { search?: string } }).location?.search).get("busy")) || 0;
+
 async function catalogue(url: URL): Promise<Response> {
   // A real source takes a moment; without this, progress and cancelling never show.
   await new Promise((resolve) => setTimeout(resolve, 350));
+  if (url.hostname === "musicbrainz.org" && busyLeft > 0) {
+    busyLeft--;
+    return new Response("", { status: 503 });
+  }
   if (url.hostname === "musicbrainz.org") {
     const id = /^\/ws\/2\/release\/([0-9a-f-]{36})$/.exec(url.pathname)?.[1];
     if (!id)

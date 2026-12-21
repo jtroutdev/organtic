@@ -442,8 +442,12 @@ export interface QueueState {
   skipped: { id: string; source: string; reason: SkipReason }[];
   /** What the last import could not read. */
   unread: ScanResult["unread"];
-  /** Progress of the lookups started by adding files; null when none are running. */
-  lookups: { done: number; total: number } | null;
+  /**
+   * Progress of the lookups started by adding files; null when none are running. `waiting`
+   * names a source that is making every request to it wait, after it said it was busy, and
+   * when that wait ends in milliseconds since 1970; null when nothing is waiting.
+   */
+  lookups: { done: number; total: number; waiting: { source: string; until: number } | null } | null;
 }
 
 /**

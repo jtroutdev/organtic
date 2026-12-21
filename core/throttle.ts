@@ -20,15 +20,19 @@ export class Throttle {
   #queue = new Map<string, Promise<unknown>>();
   /** A host's pause after it answered 429. */
   #pausedUntil = new Map<string, number>();
+  /** Told when a host's pause begins or grows, with the time it ends. */
+  #onPause: (host: string, until: number) => void;
 
   constructor(options: {
     limits: Record<string, Limit>;
     now?: () => number;
     sleep: (ms: number) => Promise<unknown>;
+    onPause?: (host: string, until: number) => void;
   }) {
     this.#limits = options.limits;
     this.#now = options.now ?? Date.now;
     this.#sleep = options.sleep;
+    this.#onPause = options.onPause ?? (() => {});
   }
 
   /**
@@ -50,7 +54,10 @@ export class Throttle {
   /** Holds every request to `host` for `ms`, as a 429 with a retry time asks. */
   pause(host: string, ms: number) {
     const until = this.#now() + ms;
-    if (until > (this.#pausedUntil.get(host) ?? 0)) this.#pausedUntil.set(host, until);
+    if (until > (this.#pausedUntil.get(host) ?? 0)) {
+      this.#pausedUntil.set(host, until);
+      this.#onPause(host, until);
+    }
   }
 
   async #wait(host: string, limit: Limit, signal?: AbortSignal) {

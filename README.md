@@ -79,7 +79,7 @@ npm start
 
 `npm start` builds and launches the desktop app. Linux requires a desktop session and Electron's system libraries.
 
-`npm run dev` serves a browser preview at [http://127.0.0.1:47831](http://127.0.0.1:47831), marked **Example mode**. It runs the real queue logic over clearly labeled example files and a canned catalogue; it cannot access or rename your files or contact a metadata source. The server stops with an error if port 47831 is occupied instead of silently choosing another port. To override it, run `npm run dev -- --port 47832`. Adding `?shows=1400` to the address adds that many generated shows of 12 episodes each, none of which the catalogue knows, to see how the window copes with a large library.
+`npm run dev` serves a browser preview at [http://127.0.0.1:47831](http://127.0.0.1:47831), marked **Example mode**. It runs the real queue logic over clearly labeled example files and a canned catalogue; it cannot access or rename your files or contact a metadata source. The server stops with an error if port 47831 is occupied instead of silently choosing another port. To override it, run `npm run dev -- --port 47832`. Adding `?shows=1400` to the address adds that many generated shows of 12 episodes each, none of which the catalogue knows, to see how the window copes with a large library. Adding `?busy=3` has the example MusicBrainz answer its first three requests as busy, to see how Matching shows the wait.
 
 | Command | What it does |
 | --- | --- |
@@ -130,7 +130,7 @@ The header shows the four steps, **Add files**, **Matching**, **Preview** and **
 
 ### 2. Matching
 
-Files are grouped by show, film or album and looked up straight away, three groups at a time. Matching shows how many are done and can cancel the rest; cancelled groups keep any match they already had and can be searched by hand.
+Files are grouped by show, film or album and looked up straight away, three groups at a time. A panel over the bottom of the queue shows how many are done, with a bar and a button to cancel the rest; cancelled groups keep any match they already had and can be searched by hand. When a source says it is busy, as MusicBrainz often does, every lookup waits for it, and the panel says which source and counts down to the next try, so a long wait does not look as if it has stopped.
 
 Each group is one of:
 
