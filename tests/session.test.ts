@@ -509,7 +509,7 @@ test("lookups report progress and can be cancelled", async (t) => {
 
   // First run: let everything finish and watch the counter climb.
   const first = session.addFiles(await scanPaths([dir]));
-  assert.deepEqual(session.state().lookups, { done: 0, total: 5 });
+  assert.deepEqual(session.state().lookups, { done: 0, total: 5, waiting: null });
   assert.deepEqual(statuses(), Array(5).fill("matching"));
   open();
   await first;
@@ -523,7 +523,7 @@ test("lookups report progress and can be cancelled", async (t) => {
   gate = new Promise<void>((resolve) => (open = resolve));
   aborted.length = 0;
   const second = session.addFiles(await scanPaths([dir]));
-  assert.deepEqual(session.state().lookups, { done: 0, total: 5 });
+  assert.deepEqual(session.state().lookups, { done: 0, total: 5, waiting: null });
   session.cancelLookups();
   assert.equal(session.state().lookups, null);
   assert.deepEqual(statuses(), Array(5).fill("unmatched"));

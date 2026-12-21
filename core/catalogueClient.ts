@@ -63,6 +63,7 @@ export class CatalogueClient {
   private token = "";
   private controller = new AbortController();
   private now: () => number;
+  private pauseListeners = new Set<(host: string, until: number) => void>();
 
   constructor({
     fetcher = fetch as Fetcher,
@@ -77,7 +78,23 @@ export class CatalogueClient {
   } = {}) {
     this.fetcher = fetcher;
     this.now = now;
-    this.throttle = new Throttle({ limits, now, sleep });
+    this.throttle = new Throttle({
+      limits,
+      now,
+      sleep,
+      onPause: (host, until) => {
+        for (const listener of this.pauseListeners) listener(host, until);
+      },
+    });
+  }
+
+  /**
+   * Calls `listener` whenever a host's pause begins or grows, after it answered 503 or 429,
+   * with the time the pause ends by this client's clock. Returns a function that stops it.
+   */
+  onPause(listener: (host: string, until: number) => void): () => void {
+    this.pauseListeners.add(listener);
+    return () => this.pauseListeners.delete(listener);
   }
 
   /** An answer kept for this address, if one was kept and it is still fresh. */

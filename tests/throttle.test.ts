@@ -31,13 +31,21 @@ test("requests over a host's limit wait their turn, in order", async () => {
 
 test("a pause holds every request to the host, and a cancelled one lets the rest through", async () => {
   const clock = fakeClock();
-  const throttle = new Throttle({ limits: { host: { calls: 10, per: 1000 } }, ...clock });
+  const paused: [string, number][] = [];
+  const throttle = new Throttle({
+    limits: { host: { calls: 10, per: 1000 } },
+    ...clock,
+    onPause: (host, until) => paused.push([host, until]),
+  });
   await throttle.take("host");
   throttle.pause("host", 3000);
-  // A shorter pause asked for later does not shorten it.
+  // A shorter pause asked for later does not shorten it, and is not reported.
   throttle.pause("host", 1000);
   await throttle.take("host");
   assert.equal(clock.time, 3000);
+  // A pause that runs longer than the one in hand is reported with its new end.
+  throttle.pause("host", 500);
+  assert.deepEqual(paused, [["host", 3000], ["host", 3500]]);
 
   const full = new Throttle({ limits: { host: { calls: 1, per: 1000 } }, ...fakeClock() });
   await full.take("host");

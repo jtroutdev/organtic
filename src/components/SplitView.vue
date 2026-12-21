@@ -50,9 +50,11 @@ function move(event: KeyboardEvent) {
   <div class="panel split">
     <div class="side">
       <div class="sidehead" :class="{ flush: flushHead }"><slot name="head" /></div>
-      <div ref="side" class="list" role="group" :aria-label="list" @keydown="move">
+      <div ref="side" class="list" :class="{ floated: $slots.float }" role="group" :aria-label="list" @keydown="move">
         <slot name="side" />
       </div>
+      <!-- Floats over the bottom of the list, which leaves room below its last row to scroll it clear. -->
+      <div v-if="$slots.float" class="float"><slot name="float" /></div>
       <div class="sidefoot"><slot name="foot" /></div>
     </div>
     <section ref="pane" class="detail" tabindex="-1" :aria-label="detail">
@@ -64,11 +66,17 @@ function move(event: KeyboardEvent) {
 <style scoped>
 .panel{background:var(--color-surface-raised);border:1px solid var(--color-outline-subtle);border-radius:var(--radius-md);overflow:hidden}
 .split{display:grid;grid-template:minmax(0,1fr)/minmax(220px,300px) minmax(0,1fr)}
-.side{border-right:1px solid var(--color-outline-subtle);display:grid;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr);min-height:0}
+.side{border-right:1px solid var(--color-outline-subtle);display:grid;grid-template:"head" auto "list" minmax(0,1fr) "foot" auto/minmax(0,1fr);min-height:0}
+.sidehead{grid-area:head}
+.list{grid-area:list}
+.sidefoot{grid-area:foot}
 .sidehead:not(:empty){position:relative;padding:var(--space-surface);border-bottom:1px solid var(--color-outline-subtle)}
 .sidehead.flush{padding-bottom:0}
 .sidefoot:not(:empty){padding:var(--space-nested) var(--space-surface);border-top:1px solid var(--color-outline-subtle)}
 .list{display:grid;grid-template-columns:minmax(0,1fr);grid-auto-rows:max-content;align-content:start;overflow-y:auto}
+.list.floated{padding-bottom:calc(var(--size-control) + 2 * var(--space-nested) + var(--space-surface) + 2lh)}
+.float{grid-area:list;align-self:end;z-index:var(--z-overlay);padding:var(--space-nested);pointer-events:none}
+.float>*{pointer-events:auto}
 /* The pane's columns come from the stylesheet's pane grid; it scrolls as a whole only when it is
    too short for its lists. */
 .detail{padding-block:var(--space-surface);grid-auto-rows:auto;align-content:start;row-gap:var(--space-surface);min-width:0;background:var(--color-surface);overflow-y:auto}
@@ -78,5 +86,9 @@ function move(event: KeyboardEvent) {
 @media (max-width:760px){
   .split{grid-template:fit-content(40%) minmax(0,1fr)/minmax(0,1fr)}
   .side{border-right:0;border-bottom:1px solid var(--color-outline-subtle)}
+  /* Stacked, the list is too short to float anything over: lookups take a row below it. */
+  .side:has(>.float){grid-template:"head" auto "list" minmax(0,1fr) "float" auto "foot" auto/minmax(0,1fr)}
+  .float{grid-area:float}
+  .list.floated{padding-bottom:0}
 }
 </style>

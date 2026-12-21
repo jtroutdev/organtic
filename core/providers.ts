@@ -147,8 +147,18 @@ interface EpisodeData {
  * The rate limits, the answer cache and the token live in `core/catalogueClient.ts`; TheTVDB,
  * which is signed in to rather than searched, lives in `core/tvdb.ts`.
  */
+/** The name a person knows each rate-limited host by. */
+const HOST_NAMES: Record<string, string> = {
+  "api.themoviedb.org": "TMDB",
+  "api.tvmaze.com": "TVmaze",
+  "kitsu.io": "Kitsu",
+  "api4.thetvdb.com": "TVDB",
+  "musicbrainz.org": "MusicBrainz",
+};
+
 export class Providers {
   private client: CatalogueClient;
+  private now: () => number;
   private tvdb: TvdbSource;
   private musicbrainz: MusicBrainzSource;
   private animeMap: AnimeMap | undefined;
@@ -169,12 +179,20 @@ export class Providers {
     animeMap?: AnimeMap;
   } = {}) {
     this.client = new CatalogueClient({ fetcher, sleep, now, limits });
+    this.now = now;
     this.tvdb = new TvdbSource(this.client);
     this.musicbrainz = new MusicBrainzSource(this.client);
     this.animeMap = animeMap;
   }
   setToken(token: unknown) {
     this.client.setToken(token);
+  }
+  /**
+   * Calls `listener` whenever a source makes every request to it wait, after it said it was
+   * busy or asked for fewer requests, with the source's name and how long the wait lasts.
+   */
+  onWait(listener: (source: string, ms: number) => void): () => void {
+    return this.client.onPause((host, until) => listener(HOST_NAMES[host] ?? host, Math.max(0, until - this.now())));
   }
   /** Abandons every request in flight; their callers see a connection error. */
   cancel() {

@@ -14,9 +14,9 @@ import GroupHeading from "../components/GroupHeading.vue";
 import FileRow from "../components/FileRow.vue";
 import GroupRow from "../components/GroupRow.vue";
 import IssueText from "../components/IssueText.vue";
+import LookupProgress from "../components/LookupProgress.vue";
 import MatchCard from "../components/MatchCard.vue";
 import PosterImage from "../components/PosterImage.vue";
-import ProgressBar from "../components/ProgressBar.vue";
 import SegmentedSet from "../components/SegmentedSet.vue";
 import SelectInput from "../components/SelectInput.vue";
 import SelectionBar from "../components/SelectionBar.vue";
@@ -514,14 +514,6 @@ async function search() {
                 {{ label }}
               </ViewTab>
             </div>
-            <!-- Lookups fill the rule under the queue's heading, so nothing moves to make room. -->
-            <ProgressBar
-              v-if="store.queue.lookups"
-              under
-              label="Lookups done"
-              :value="store.queue.lookups.done"
-              :max="store.queue.lookups.total"
-            />
           </div>
         </template>
         <template v-if="store.queue.skipped.length || store.queue.unread.length" #foot>
@@ -554,6 +546,12 @@ async function search() {
               </div>
             </div>
           </details>
+        </template>
+        <template v-if="store.queue.lookups" #float>
+          <LookupProgress
+            :lookups="store.queue.lookups"
+            @cancel="run(api.cancelLookups).then(() => announce('Lookups cancelled.'))"
+          />
         </template>
         <template #side>
           <GroupRow
@@ -956,16 +954,7 @@ async function search() {
       <StepFooter>
         <template #back>
           <ActionButton :disabled="store.busy" @click="run(api.clear)">Clear queue</ActionButton>
-          <template v-if="store.queue.lookups">
-            <span class="muted"
-              >Looking up matches: {{ store.queue.lookups.done }} of
-              {{ plural(store.queue.lookups.total, "group") }} done</span
-            >
-            <ActionButton @click="run(api.cancelLookups).then(() => announce('Lookups cancelled.'))">
-              Cancel lookups
-            </ActionButton>
-          </template>
-          <span v-else class="muted">
+          <span class="muted">
             {{ plural(fileCount, "file") }} in {{ plural(store.queue.groups.length, "group") }}
           </span>
         </template>

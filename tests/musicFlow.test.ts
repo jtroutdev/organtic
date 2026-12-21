@@ -10,7 +10,8 @@ import { readSavedQueue } from "../core/savedQueue.ts";
 import { bufferSource, readTags } from "../core/tags.ts";
 import { Session } from "../core/session.ts";
 import { mergeSettings } from "../core/settings.ts";
-import type { AppSettings } from "../core/types.ts";
+import { applyQueueUpdate } from "../core/queueUpdate.ts";
+import type { AppSettings, QueueState } from "../core/types.ts";
 
 // Audio files as FLAC writes them: the stream marker, its stream information, one Vorbis comment block, and
 // with `padding`, the room after it that the flac encoder leaves for tags to grow into.
@@ -613,4 +614,45 @@ test("tags changed after the preview are left alone and the batch goes on; tags 
   after.write("X", after.indexOf("TITLE=Paranoid") + 6, "utf8");
   await fs.writeFile(second, after);
   await assert.rejects(undoBatch(result.id, journals), /Tags changed since the batch/);
+});
+
+test("while MusicBrainz is busy, lookups say it is waiting and until when", async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "organtic-music-")));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.mkdir(path.join(dir, "Rip"));
+  await fs.writeFile(path.join(dir, "Rip/01.flac"), flac({ ...TAGS, TITLE: "Airbag", TRACKNUMBER: 1 }));
+  const asked: URL[] = [];
+  const answer = musicbrainz(asked);
+  let busy = 2;
+  // No limits, so the pauses a 503 asks for are reported but not waited out.
+  const providers = new Providers({
+    fetcher: async (url) => (busy-- > 0 ? new Response("", { status: 503 }) : answer(url)),
+    limits: {},
+  });
+  const window: QueueState = { groups: [], skipped: [], unread: [], lookups: null };
+  const waits: NonNullable<QueueState["lookups"]>["waiting"][] = [];
+  const session = new Session({
+    providers,
+    settings: mergeSettings({}),
+    planner: { createPlan, applyPlan: () => Promise.reject(new Error("not used")) },
+    defer: (flush) => flush(),
+    onUpdate: (update) => {
+      applyQueueUpdate(window, update);
+      if (update.lookups) waits.push(update.lookups.waiting);
+    },
+  });
+  const before = Date.now();
+  await session.addFiles(await scanPaths([dir], { audio: true }));
+  // Every update while a wait lasts carries it; each new wait is a new end.
+  const named = [...new Map(waits.flatMap((wait) => (wait ? [[wait.until, wait] as const] : []))).values()];
+  assert.deepEqual(
+    named.map((wait) => wait.source),
+    ["MusicBrainz", "MusicBrainz"],
+  );
+  // Each wait ends later than the one before: two seconds, then four.
+  assert.ok(named[0]!.until >= before + 2000 && named[1]!.until >= before + 4000);
+  // The waits were sat out and the album was still found.
+  assert.ok(session.state().groups[0]!.candidates.length > 0);
+  assert.deepEqual(window, session.state());
+  assert.equal(window.lookups, null);
 });
