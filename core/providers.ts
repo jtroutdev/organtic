@@ -1,4 +1,5 @@
 import type {
+  AnswerStore,
   Candidate,
   Catalogue,
   Episode,
@@ -169,6 +170,7 @@ export class Providers {
     now = Date.now,
     limits = LIMITS,
     animeMap,
+    musicbrainzStore,
   }: {
     fetcher?: Fetcher;
     sleep?: (ms: number) => Promise<unknown>;
@@ -177,11 +179,13 @@ export class Providers {
     limits?: Record<string, Limit>;
     /** Ties Kitsu entries to TMDB and TVDB seasons; without it Kitsu's own mapping is used. */
     animeMap?: AnimeMap;
+    /** Keeps MusicBrainz's answers between runs; without it they last the session. */
+    musicbrainzStore?: AnswerStore;
   } = {}) {
     this.client = new CatalogueClient({ fetcher, sleep, now, limits });
     this.now = now;
     this.tvdb = new TvdbSource(this.client);
-    this.musicbrainz = new MusicBrainzSource(this.client);
+    this.musicbrainz = new MusicBrainzSource(this.client, musicbrainzStore);
     this.animeMap = animeMap;
   }
   setToken(token: unknown) {

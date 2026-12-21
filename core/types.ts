@@ -566,3 +566,14 @@ export interface SearchRequest {
   /** "anime" keeps the group's film or TV kind and adds Kitsu to the sources searched. */
   kind: MediaKind | "anime";
 }
+
+/**
+ * Answers a source gave, kept between runs. `get` gives back what `set` kept under the same
+ * key, if it is younger than `maxAge`, which may depend on the answer itself; anything that
+ * cannot be read is no answer. Neither ever
+ * throws: losing a kept answer costs one request, and a lookup must never fail for it.
+ */
+export interface AnswerStore {
+  get(key: string, maxAge: number | ((data: unknown) => number)): Promise<unknown>;
+  set(key: string, data: unknown): Promise<void>;
+}
