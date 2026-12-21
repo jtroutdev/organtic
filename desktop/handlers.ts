@@ -279,6 +279,7 @@ export async function registerHandlers(options: HandlerOptions): Promise<void> {
     ),
   );
   register("setEpisode", (fileId, numbers) => session.setEpisode(text(fileId, "file"), numbers));
+  register("setTrack", (fileId, numbers) => session.setTrack(text(fileId, "file"), numbers));
   register("chooseDestination", async (key) => {
     const wanted = text(key, "group");
     const group = session.state().groups.find((item) => item.key === wanted);

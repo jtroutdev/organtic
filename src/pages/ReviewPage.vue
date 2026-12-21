@@ -29,6 +29,7 @@ import TextInput from "../components/TextInput.vue";
 import TickBox from "../components/TickBox.vue";
 import ViewTab from "../components/ViewTab.vue";
 import WebLink from "../components/WebLink.vue";
+import { trackNumberErrors } from "../../core/music.ts";
 import { episodeNumberErrors } from "../../core/parse.ts";
 import { focusOn, vFocus } from "../focus.ts";
 import { vTip } from "../tip.ts";
@@ -283,9 +284,11 @@ watch(
   },
 );
 
-// One file's season and episode can be corrected at a time; empty fields mean "none".
+// One file's season and episode, or a track's disc and track, can be corrected at a time; empty
+// fields mean "none".
 const editing = ref<string | null>(null);
 const numbers = ref({ season: "", episode: "", episodeEnd: "" });
+const trackNumbers = ref({ disc: "", track: "" });
 // The session's own rules, applied here so a wrong number is marked at the field it was typed in.
 // They are stated once, in core/parse.ts, and the session refuses the same values.
 // Nothing is marked until a save has been tried.
@@ -309,6 +312,15 @@ const numbersError = computed(
       (numberErrors.value.season || numberErrors.value.episode || numberErrors.value.episodeEnd)) ||
     "",
 );
+// A track's rules are stated once too, in core/music.ts.
+const trackErrors = computed(() =>
+  trackNumberErrors({ disc: typed(trackNumbers.value.disc), track: typed(trackNumbers.value.track) }),
+);
+const trackError = computed(
+  () => (numbersTried.value && (trackErrors.value.disc || trackErrors.value.track)) || "",
+);
+/** Whether this group's files have numbers to correct here: episodes, or the tracks of an album. */
+const numbered = computed(() => group.value?.kind === "tv" || group.value?.kind === "music");
 function show(file: QueueFile | undefined) {
   editing.value = file?.id ?? null;
   numbersTried.value = false;
@@ -318,6 +330,7 @@ function show(file: QueueFile | undefined) {
     episode: String(file.numbers.episode ?? ""),
     episodeEnd: String(file.numbers.episodeEnd ?? ""),
   };
+  trackNumbers.value = { disc: String(file.track?.disc ?? ""), track: String(file.track?.track ?? "") };
 }
 /** Opens a file's form, brings its row into view and puts the keyboard in it. */
 async function edit(file: QueueFile) {
@@ -445,6 +458,25 @@ async function saveNumbers(fileId: string, thenNext = false) {
     else closeEdit(fileId);
   } catch (error) {
     // Keep the form open so the numbers can be fixed.
+    store.error = messageOf(error);
+  }
+}
+async function saveTrack(fileId: string, thenNext = false) {
+  store.error = "";
+  numbersTried.value = true;
+  if (trackError.value) {
+    await focusOn('.edit [aria-invalid="true"]');
+    return;
+  }
+  try {
+    await api.setTrack(fileId, {
+      disc: typed(trackNumbers.value.disc),
+      track: typed(trackNumbers.value.track)!,
+    });
+    announce("Disc and track updated.");
+    if (thenNext) await onward(fileId);
+    else closeEdit(fileId);
+  } catch (error) {
     store.error = messageOf(error);
   }
 }
@@ -869,11 +901,11 @@ async function search() {
                     @change="pickFile(file.id, ($event.target as HTMLInputElement).checked)"
                   />
                   <EpisodeCode
-                    v-if="group.kind === 'tv'"
-                    v-tip="'Change season or episode'"
+                    v-if="numbered"
+                    v-tip="group.kind === 'tv' ? 'Change season or episode' : 'Change disc or track'"
                     editable
                     :problem="isProblem(file)"
-                    :aria-label="`${file.label}: change season or episode for ${file.source}`"
+                    :aria-label="`${file.label}: change ${group.kind === 'tv' ? 'season or episode' : 'disc or track'} for ${file.source}`"
                     :aria-expanded="editing === file.id"
                     @click="edit(file)"
                   >
@@ -892,15 +924,21 @@ async function search() {
                 <FilePath v-else-if="file.target" :path="file.target" />
                 <span v-else class="muted">Appears once a match is chosen.</span>
                 <form
-                  v-if="editing === file.id && (group.kind === 'tv' || isProblem(file))"
+                  v-if="editing === file.id && (numbered || isProblem(file))"
                   class="row numbers edit"
                   novalidate
                   :aria-label="
                     group.kind === 'tv'
                       ? `Season and episode for ${file.source}`
-                      : `Problem with ${file.source}`
+                      : group.kind === 'music'
+                        ? `Disc and track for ${file.source}`
+                        : `Problem with ${file.source}`
                   "
-                  @submit.prevent="group.kind === 'tv' && saveNumbers(file.id, isProblem(file))"
+                  @submit.prevent="
+                    group.kind === 'tv'
+                      ? saveNumbers(file.id, isProblem(file))
+                      : group.kind === 'music' && saveTrack(file.id, isProblem(file))
+                  "
                   @keydown.esc="closeEdit(file.id)"
                 >
                   <template v-if="group.kind === 'tv'">
@@ -924,9 +962,22 @@ async function search() {
                     numbersError
                   }}</IssueText>
                   </template>
+                  <template v-else-if="group.kind === 'music'">
+                  <label
+                    >Disc
+                    <TextInput v-model="trackNumbers.disc" type="number" min="1" max="99" placeholder="none"
+                      :invalid="numbersTried && !!trackErrors.disc" aria-describedby="track-error"
+                  /></label>
+                  <label
+                    >Track
+                    <TextInput v-model="trackNumbers.track" type="number" min="1" max="999" aria-required="true"
+                      :invalid="numbersTried && !!trackErrors.track" aria-describedby="track-error"
+                  /></label>
+                  <IssueText v-if="trackError" id="track-error" bad role="alert">{{ trackError }}</IssueText>
+                  </template>
                   <template v-if="isProblem(file)">
                     <!-- Both move on to the next problem. -->
-                    <ActionButton v-if="group.kind === 'tv'" variant="primary" type="submit" :disabled="busy">
+                    <ActionButton v-if="numbered" variant="primary" type="submit" :disabled="busy">
                       Save
                     </ActionButton>
                     <ActionButton

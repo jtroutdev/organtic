@@ -331,6 +331,7 @@ test("an argument of the wrong type is refused before it is used", async (t) => 
     ["setNumbering", [{}, "tvdb"]],
     ["setOrdering", [{}, null, false]],
     ["setEpisode", [{}, { episode: 1 }]],
+    ["setTrack", [{}, { disc: null, track: 1 }]],
     ["resetDestination", [{}]],
     ["chooseDestination", [{}]],
     ["batch", [{}]],

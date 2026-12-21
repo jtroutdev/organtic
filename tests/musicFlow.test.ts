@@ -278,6 +278,7 @@ test("a search can name the artist, and music and video files never share a grou
     session.setEpisode(album().files[0]!.id, { season: 1, episode: 1, episodeEnd: null }),
     /placed by its release/,
   );
+  await assert.rejects(session.setTrack(film.files[0]!.id, { disc: null, track: 1 }), /Only a track/);
 });
 
 test("a confirmed album is saved and restored with its release", async (t) => {
@@ -309,6 +310,46 @@ test("a confirmed album is saved and restored with its release", async (t) => {
   const broken = structuredClone(saved);
   broken.groups[0]!.match!.candidate.id = 42;
   assert.throws(() => readSavedQueue(broken), /id could not be read/);
+});
+
+test("two files on one track: a disc and track given by hand moves one, and is saved with the queue", async (t) => {
+  const { session, album, asked } = await setup(t, {
+    "Rip/01.flac": flac({ ...TAGS, TITLE: "Airbag", TRACKNUMBER: 1 }),
+    "Rip/01b.flac": flac({ ...TAGS, TITLE: "Track", TRACKNUMBER: 1 }),
+  });
+  await session.choose(album().key, 0);
+  const second = () => album().files.find((file) => file.source.endsWith("01b.flac"))!;
+  assert.equal(second().issue, "Another file is already track 1.");
+  assert.deepEqual(second().track, { disc: null, track: 1 });
+  await assert.rejects(session.setTrack(second().id, { disc: null, track: 0 }), /1 to 999/);
+  await assert.rejects(session.setTrack(second().id, { disc: 0, track: 2 }), /1 to 99/);
+  await assert.rejects(session.setTrack("nope", { disc: null, track: 2 }), /no longer/);
+  await session.setTrack(second().id, { disc: null, track: 2 });
+  assert.equal(second().issue, null);
+  assert.equal(second().label, "02");
+  assert.equal(second().target, "Radiohead/OK Computer (1997)/02 - Paranoid Android.flac");
+  // A track number this release does not have says so on the file.
+  await session.setTrack(second().id, { disc: null, track: 7 });
+  assert.equal(second().issue, "This release has no track 7.");
+  await session.setTrack(second().id, { disc: null, track: 2 });
+  // The correction is saved, and put back on the same file when the queue is restored.
+  session.confirm(album().key);
+  const saved = readSavedQueue(JSON.parse(JSON.stringify({ ...session.saved(), savedAt: new Date().toISOString() })));
+  const file = saved.groups[0]!.files.find((item) => item.path.endsWith("01b.flac"))!;
+  assert.deepEqual(file.track, { disc: null, track: 2 });
+  const again = new Session({
+    providers: new Providers({ fetcher: musicbrainz(asked), limits: {} }),
+    settings: mergeSettings({}),
+    planner: { createPlan, applyPlan: () => Promise.reject(new Error("not used")) },
+    defer: (flush) => flush(),
+  });
+  await again.restore(saved, await scanSaved(saved.groups.flatMap((group) => group.files)));
+  const restored = again.state().groups[0]!.files.find((item) => item.source.endsWith("01b.flac"))!;
+  assert.equal(restored.target, "Radiohead/OK Computer (1997)/02 - Paranoid Android.flac");
+  // A damaged saved number is refused.
+  const broken = structuredClone(saved);
+  broken.groups[0]!.files[0]!.track = { disc: null, track: -1 };
+  assert.throws(() => readSavedQueue(broken), /track number could not be read/);
 });
 
 // The first bytes of a JPEG, and enough after them to be a file.

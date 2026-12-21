@@ -10,6 +10,7 @@ import type {
   BatchProgress,
   SearchRequest,
   SourcesState,
+  TrackNumbers,
 } from "./types.ts";
 import type { RestoreReport, SavedQueueSummary } from "./savedQueue.ts";
 
@@ -78,6 +79,8 @@ export interface MediaApi {
   include(fileId: string): Promise<void>;
   exclude(fileId: string, excluded: boolean): Promise<void>;
   setEpisode(fileId: string, numbers: EpisodeNumbers): Promise<void>;
+  /** Corrects a track's disc and track number and places its album's files again. */
+  setTrack(fileId: string, numbers: TrackNumbers): Promise<void>;
   /** For anime matched on Kitsu: whose seasons and episode numbers the new names use. */
   setNumbering(key: string, numbering: Catalogue): Promise<void>;
   /** Sets the order a group's file numbers are read in; null is the usual aired order. */

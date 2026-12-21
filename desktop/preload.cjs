@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld("organtic", {
       "include",
       "exclude",
       "setEpisode",
+      "setTrack",
       "setOrdering",
       "setNumbering",
       "moveFiles",

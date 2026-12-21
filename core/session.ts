@@ -1,5 +1,5 @@
 import { groupFiles, rankCandidates } from "./group.ts";
-import { assignTracks, groupAlbums, rankReleases } from "./music.ts";
+import { assignTracks, groupAlbums, rankReleases, trackNumberErrors } from "./music.ts";
 import type { Release, ReleaseCandidate, TrackFile } from "./music.ts";
 import { nameOf } from "./naming.ts";
 // Paths are handled as text so this module needs nothing from Node.
@@ -27,6 +27,7 @@ import type {
   QueueTrack,
   QueueState,
   QueueUpdate,
+  TrackNumbers,
   ResolveResult,
   ScanResult,
   SearchRequest,
@@ -168,6 +169,8 @@ export class Session {
   private excluded = new Set<string>();
   /** Numbers corrected by hand, by file, so they are saved with the queue's other choices. */
   private edited = new Map<string, EpisodeNumbers>();
+  /** A track's disc and track number corrected by hand, by file, saved likewise. */
+  private editedTracks = new Map<string, TrackNumbers>();
   /** Files set aside as samples or extras that were moved into the queue by hand. */
   private included = new Set<string>();
   private unread: QueueState["unread"] = [];
@@ -300,11 +303,13 @@ export class Session {
     let label = "film",
       target: string | null = null,
       issue = result && "error" in result ? result.error : null;
+    let trackNumbers: TrackNumbers | null = null;
     if (group.kind === "music") {
       const track = media?.track;
       const disc = track ? (media.release!.discCount > 1 ? track.disc : null) : file.track?.disc ?? null;
       const number = track?.position ?? file.track?.track ?? null;
       label = number === null ? "no number" : `${disc === null ? "" : `${disc}-`}${two(number)}`;
+      trackNumbers = number === null ? null : { disc, track: number };
     } else if (group.kind === "tv") {
       const season = media?.season ?? parsed.season,
         episode = media?.episode ?? parsed.episode,
@@ -348,6 +353,7 @@ export class Session {
         episode: parsed.episode,
         episodeEnd: parsed.episodeEnd,
       },
+      track: trackNumbers,
     };
   }
 
@@ -631,6 +637,7 @@ export class Session {
     this.ownerOf.clear();
     this.excluded.clear();
     this.edited.clear();
+    this.editedTracks.clear();
     this.included.clear();
     this.unread = [];
     this.changedAll();
@@ -746,6 +753,29 @@ export class Session {
     else await this.resolve(group);
   }
 
+  /**
+   * Corrects the disc and track number read from a track's tags or name, then places the
+   * album's files on its release again. Numbers given by hand place the file by them alone.
+   * A null disc means the album has one disc, or the track number is enough.
+   */
+  async setTrack(fileId: string, numbers: TrackNumbers) {
+    const file = this.files.get(fileId);
+    const owner = this.ownerOf.get(fileId);
+    const group = owner === undefined ? undefined : this.groups.get(owner);
+    if (!file || !group) throw new Error("That file is no longer in the queue.");
+    if (group.kind !== "music" || !file.track) throw new Error("Only a track has a disc and track number.");
+    // As with episodes, the request is checked against the rules in core/music.ts.
+    // oxlint-disable-next-line typescript/no-useless-default-assignment
+    const { disc = null, track } = numbers ?? {};
+    const wrong = trackNumberErrors({ disc, track });
+    const first = wrong.disc || wrong.track;
+    if (first) throw new Error(first);
+    Object.assign(file.track, { disc, track });
+    this.editedTracks.set(fileId, { disc, track });
+    if (group.chosen === null) this.changed(group);
+    else await this.resolve(group);
+  }
+
   /** Has one group's folders created in another folder; null goes back to where its files were added from. */
   setDestination(key: string, folder: string | null) {
     const group = this.group(key);
@@ -760,6 +790,7 @@ export class Session {
     this.excluded.delete(fileId);
     this.ownerOf.delete(fileId);
     this.edited.delete(fileId);
+    this.editedTracks.delete(fileId);
     this.included.delete(fileId);
   }
 
@@ -956,6 +987,7 @@ export class Session {
       const placed = assignTracks(
         files.flatMap((file) => (file.track ? [{ id: file.id, path: file.path, hints: file.track }] : [])),
         release,
+        new Set(group.fileIds.filter((id) => this.editedTracks.has(id))),
       );
       for (const file of files) {
         const place = placed.get(file.id);
@@ -1543,6 +1575,8 @@ export class Session {
       if (this.included.has(id)) saved.included = true;
       const numbers = this.edited.get(id);
       if (numbers) saved.numbers = { ...numbers };
+      const track = this.editedTracks.get(id);
+      if (track) saved.track = { ...track };
       return saved;
     };
     const groups = [...this.groups.values()].map((group) => {
@@ -1610,6 +1644,11 @@ export class Session {
       if (same && numbers && !Object.values(episodeNumberErrors(numbers)).some(Boolean)) {
         Object.assign(file.parsed, { ...numbers, airDate: null, episodeTitle: null });
         this.edited.set(file.id, { ...numbers });
+      }
+      const track = wanted.track;
+      if (same && track && file.track && !Object.values(trackNumberErrors(track)).some(Boolean)) {
+        Object.assign(file.track, track);
+        this.editedTracks.set(file.id, { ...track });
       }
       this.files.set(file.id, file);
       report.files++;
