@@ -3,18 +3,19 @@ import assert from "node:assert/strict";
 import { CatalogueClient } from "../core/catalogueClient.ts";
 import type { Fetcher } from "../core/catalogueClient.ts";
 import { MusicBrainzSource } from "../core/musicbrainz.ts";
+import type { AnswerStore } from "../core/types.ts";
 
 const RELEASE = "0a9c3b6e-1c2d-4e5f-8a7b-123456789abc";
 const track = (n: number) => `11111111-1111-4111-8111-${String(n).padStart(12, "0")}`;
 
-function source(fetcher: Fetcher, waits: number[] = []) {
+function source(fetcher: Fetcher, waits: number[] = [], store?: AnswerStore) {
   // No real waiting: a sleep moves a clock of the test's own, and is noted in `waits`.
   let clock = 0;
   const sleep = async (ms: number) => {
     waits.push(ms);
     clock += ms;
   };
-  return new MusicBrainzSource(new CatalogueClient({ fetcher, sleep, now: () => clock }));
+  return new MusicBrainzSource(new CatalogueClient({ fetcher, sleep, now: () => clock }), store);
 }
 
 test("a search asks for both phrases with a contact in the User-Agent, and keeps only usable releases", async () => {
@@ -163,4 +164,50 @@ test("503 is waited out for about a minute, then reported as busy; other failure
   await assert.rejects(garbage.search({ album: "Album" }), /invalid data/);
   const wrong = source(async () => Response.json({ id: track(9), title: "Other" }));
   await assert.rejects(wrong.release(RELEASE), /invalid data/);
+});
+
+test("answers kept between runs are used before MusicBrainz is asked, each for as long as it stays true", async () => {
+  const kept = new Map<string, unknown>();
+  const ages: number[] = [];
+  const store: AnswerStore = {
+    get: async (key, maxAge) => {
+      const data = kept.get(key);
+      if (data !== undefined) ages.push(typeof maxAge === "function" ? maxAge(data) : maxAge);
+      return data;
+    },
+    set: async (key, data) => void kept.set(key, data),
+  };
+  let asked = 0;
+  const answer: Fetcher = async (url) => {
+    asked++;
+    if (url.pathname.endsWith(RELEASE)) return Response.json({ id: RELEASE, title: "Album", media: [] });
+    return Response.json({ releases: /nothing/i.test(url.searchParams.get("query")!) ? [] : [{ id: RELEASE, title: "Album" }] });
+  };
+  const first = source(answer, [], store);
+  await first.search({ album: "Album" });
+  await first.release(RELEASE);
+  assert.equal(asked, 2);
+  // A new run, with nothing in memory: both are answered from what was kept.
+  const second = source(async () => {
+    throw new Error("MusicBrainz should not be asked");
+  }, [], store);
+  assert.deepEqual((await second.search({ album: "Album" })).map((release) => release.id), [RELEASE]);
+  assert.equal((await second.release(RELEASE)).title, "Album");
+  // A search is used for a week and a release for a month.
+  const DAY = 24 * 3600 * 1000;
+  assert.deepEqual([...new Set(ages)].sort((a, b) => a - b), [7 * DAY, 30 * DAY]);
+  // A search that found nothing is used for a day, so a release added since is found the next.
+  kept.clear();
+  ages.length = 0;
+  asked = 0;
+  await source(answer, [], store).search({ album: "Nothing" });
+  assert.equal(asked, 2);
+  assert.equal(kept.size, 2);
+  await source(answer, [], store).search({ album: "Nothing" });
+  assert.equal(asked, 2);
+  assert.deepEqual(ages, [DAY, DAY]);
+  // A busy answer is not kept.
+  kept.clear();
+  await assert.rejects(source(async () => new Response("", { status: 503 }), [], store).release(RELEASE), /busy/);
+  assert.equal(kept.size, 0);
 });

@@ -11,6 +11,7 @@ import {
 import * as fs from "node:fs/promises";
 import path from "node:path";
 import { AnimeMap } from "../core/animeMap.ts";
+import { DiskAnswerStore } from "../core/answerStore.ts";
 import { Providers } from "../core/providers.ts";
 import { createPlan, applyPlan, checkRoom } from "../core/files.ts";
 import { Session } from "../core/session.ts";
@@ -125,7 +126,10 @@ async function start() {
     },
   });
   animeMap.enabled = settings.animeSeasons;
-  const providers = new Providers({ animeMap });
+  // MusicBrainz's answers are kept between runs, so matching a library again asks it only for
+  // what is new; its data is public domain, so keeping it needs no one's leave.
+  const musicbrainzStore = new DiskAnswerStore({ dir: path.join(userData, "cache", "musicbrainz") });
+  const providers = new Providers({ animeMap, musicbrainzStore });
   const keys = new Keys({
     keychain: safeStorage,
     platform: process.platform,
