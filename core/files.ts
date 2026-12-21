@@ -29,7 +29,7 @@ export { messageOf };
 
 const ARTWORK_LIMIT = 20 * 1024 * 1024;
 /** Where the app plans: the real filesystem, and Node's own path handling. */
-const NODE_ENV: PlanEnv = { fs, path, openTags };
+const NODE_ENV: PlanEnv = { fs, path, openTags: (file) => openTags(file) };
 /** The app's planner, which is the browser preview's planner with the real filesystem behind it. */
 export const createPlan = (selections: Selection[], options: PlanOptions = {}) =>
   planWith(selections, options, NODE_ENV);
@@ -92,13 +92,19 @@ async function tagsOf(file: string, size: number) {
   }
 }
 
-/** A file opened for the planner to read its tag space; the planner closes it. */
-async function openTags(file: string) {
+/**
+ * A file opened for the planner to read its tag space; the planner closes it. Its names are
+ * counted by its path before it is opened, as applying its tags does: an SMB client holding a
+ * file open can answer from what a folder listing told it, which counts one name, while the
+ * server counts the one its recycle bin keeps. The larger count is taken. Tests replace `lstat`.
+ */
+export async function openTags(file: string, lstat: (file: string) => Promise<{ nlink: number }> = fs.lstat) {
+  const { nlink: named } = await lstat(file);
   const handle = await fs.open(file, "r");
   try {
     const { size, nlink } = await handle.stat();
     return {
-      links: nlink,
+      links: Math.max(named, nlink),
       source: { size, read: (offset: number, length: number) => readAt(handle, offset, length) },
       close: () => handle.close(),
     };

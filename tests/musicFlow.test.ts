@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { applyPlan, createPlan, followedRedirect, scanPaths, scanSaved, undoBatch, type FileOps } from "../core/files.ts";
+import { applyPlan, createPlan, followedRedirect, openTags, scanPaths, scanSaved, undoBatch, type FileOps } from "../core/files.ts";
 import { Providers } from "../core/providers.ts";
 import { readSavedQueue } from "../core/savedQueue.ts";
 import { bufferSource, readTags } from "../core/tags.ts";
@@ -528,6 +528,19 @@ test("on a share that drops a moved file's fraction of a second and keeps its ol
   await undoBatch(result.id, journals);
   assert.deepEqual(await fs.readFile(path.join(dir, "Downloads/Rip/01.flac")), roomy);
   assert.deepEqual(await fs.readFile(path.join(dir, "Downloads/Rip/02.flac")), tight);
+});
+
+test("the preview counts a track's names by its path, as applying its tags does", async (t) => {
+  const { dir } = await setup(t, { "Rip/01.flac": flac({ ...TAGS, TITLE: "Airbag", TRACKNUMBER: 1 }, 2048) });
+  const file = path.join(dir, "Rip/01.flac");
+  const plain = await openTags(file);
+  await plain.close();
+  assert.equal(plain.links, 1);
+  // As an SMB share does for a file it keeps in its recycle bin: the path counts two names,
+  // while the open file answers with the one a folder listing told the client about.
+  const shared = await openTags(file, async () => ({ nlink: 2 }));
+  await shared.close();
+  assert.equal(shared.links, 2);
 });
 
 test("a track given a second name between preview and apply keeps its tags", async (t) => {
