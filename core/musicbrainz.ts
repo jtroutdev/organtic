@@ -1,5 +1,6 @@
 import { CatalogueClient, refusedRedirect } from "./catalogueClient.ts";
 import { readJsonLimited, ReplyTooLarge } from "./http.ts";
+import type { AnswerStore } from "./types.ts";
 import type { Release, ReleaseCandidate, ReleaseTrack } from "./music.ts";
 
 export const MUSICBRAINZ_HOST = "musicbrainz.org";
@@ -18,6 +19,15 @@ const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ATTEMPTS = 6;
 /** The longest single wait between tries. */
 const LONGEST_WAIT = 30000;
+const DAY = 24 * 3600 * 1000;
+/**
+ * How long an answer kept between runs is used. A release's track list seldom changes; a
+ * search's results change as releases are added, so it is asked again sooner, and a search
+ * that found nothing sooner still, so a release added since is found the next day.
+ */
+const KEEP_SEARCH = 7 * DAY;
+const KEEP_EMPTY_SEARCH = DAY;
+const KEEP_RELEASE = 30 * DAY;
 
 /** A MusicBrainz ID, checked before it goes into an address; undefined if it is not one. */
 export const releaseId = (value: unknown): string | undefined =>
@@ -118,18 +128,35 @@ function candidateOf(release: MbRelease): ReleaseCandidate | undefined {
  */
 export class MusicBrainzSource {
   private client: CatalogueClient;
+  private store: AnswerStore | undefined;
 
-  constructor(client: CatalogueClient) {
+  /** With a `store`, answers are also kept between runs; without one, for the session only. */
+  constructor(client: CatalogueClient, store?: AnswerStore) {
     this.client = client;
+    this.store = store;
   }
 
-  private async request<T>(route: string, params: Record<string, string>): Promise<T> {
+  /**
+   * One answer: from the session's cache, then from those kept between runs if younger than
+   * `keepFor` says that answer may be, then from MusicBrainz. Only a whole answer is kept; a
+   * busy or failed one is asked again.
+   */
+  private async request<T>(
+    route: string,
+    params: Record<string, string>,
+    keepFor: (data: T) => number,
+  ): Promise<T> {
     const url = new URL(route, BASE);
     if (url.origin !== new URL(BASE).origin || !url.pathname.startsWith(new URL(BASE).pathname))
       throw new Error("That address is not part of MusicBrainz.");
     for (const [key, value] of Object.entries({ ...params, fmt: "json" })) url.searchParams.set(key, value);
     const cached = this.client.cached<T>(url.href);
     if (cached !== undefined) return structuredClone(cached);
+    const kept = await this.store?.get(url.href, (data) => keepFor(data as T));
+    if (kept && typeof kept === "object") {
+      this.client.remember(url.href, kept);
+      return structuredClone(kept) as T;
+    }
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
       let response: Response;
       try {
@@ -171,6 +198,7 @@ export class MusicBrainzSource {
       }
       if (!data || typeof data !== "object") throw new Error("MusicBrainz returned invalid data.");
       this.client.remember(url.href, data);
+      await this.store?.set(url.href, data);
       return structuredClone(data) as T;
     }
     throw new Error("MusicBrainz is busy. Wait a moment and try again.");
@@ -188,7 +216,11 @@ export class MusicBrainzSource {
     if (!album) return [];
     const artist = text(input.artist);
     const ask = async (query: string) => {
-      const data = await this.request<{ releases?: MbRelease[] }>("release/", { query, limit: "25" });
+      const data = await this.request<{ releases?: MbRelease[] }>(
+        "release/",
+        { query, limit: "25" },
+        (found) => (Array.isArray(found?.releases) && found.releases.length > 0 ? KEEP_SEARCH : KEEP_EMPTY_SEARCH),
+      );
       const releases = Array.isArray(data.releases) ? data.releases : [];
       return releases.flatMap((release) => candidateOf(release) ?? []);
     };
@@ -203,7 +235,7 @@ export class MusicBrainzSource {
   async release(id: string): Promise<Release> {
     const checked = releaseId(id);
     if (!checked) throw new Error("That is not a MusicBrainz release ID.");
-    const data = await this.request<MbRelease>(`release/${checked}`, { inc: "recordings artist-credits" });
+    const data = await this.request<MbRelease>(`release/${checked}`, { inc: "recordings artist-credits" }, () => KEEP_RELEASE);
     const candidate = candidateOf(data);
     if (!candidate || candidate.id !== checked) throw new Error("MusicBrainz returned invalid data.");
     const media = (Array.isArray(data.media) ? data.media : []).filter((medium) => Array.isArray(medium.tracks));
