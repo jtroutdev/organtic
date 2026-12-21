@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { MediaApi } from "../core/api.ts";
-import type { BatchChange, BatchProgress, QueueGroup, QueueUpdate } from "../core/types.ts";
+import type { AppSettings, BatchChange, BatchProgress, QueueGroup, QueueUpdate } from "../core/types.ts";
 import {
   apply,
   confirmAndNext,
@@ -49,6 +49,7 @@ function fakeApi(over: Partial<MediaApi> = {}) {
       desktop: true,
       onQueue: () => {},
       onProgress: () => {},
+      onSettings: () => {},
       load: async () => ({
         queue: { groups: [], skipped: [], unread: [], lookups: null },
         settings: store.settings,
@@ -356,4 +357,12 @@ test("a source's wait is announced once as it begins, and lookups say when they 
     "",
     "Lookups finished.",
   ]);
+});
+
+test("settings changed from the zoom keys reach the store", async () => {
+  let tell: (settings: AppSettings) => void = () => {};
+  fakeApi({ onSettings: ((listener: (settings: AppSettings) => void) => (tell = listener)) as never });
+  await init();
+  tell({ ...store.settings, zoom: 125 });
+  assert.equal(store.settings.zoom, 125);
 });

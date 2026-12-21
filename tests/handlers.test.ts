@@ -13,7 +13,7 @@ import { AppLog } from "../desktop/appLog.ts";
 import { ExitGuard } from "../desktop/exitGuard.ts";
 import { QUEUE_FILE, QueueSaver } from "../desktop/queueFile.ts";
 import type { SavedQueue } from "../core/savedQueue.ts";
-import { registerHandlers, SETTINGS_FILE, LAST_FOLDER_FILE } from "../desktop/handlers.ts";
+import { registerHandlers, SETTINGS_FILE, LAST_FOLDER_FILE, zoomKey } from "../desktop/handlers.ts";
 import type { AppWindow, Sender } from "../desktop/handlers.ts";
 import { Keys, TOKEN_FILE, TVDB_FILE } from "../desktop/keys.ts";
 import type { Keychain } from "../desktop/keys.ts";
@@ -40,8 +40,13 @@ async function setup(
   const ipc = { handle: (channel: string, listener: Listener) => void listeners.set(channel, listener) };
   const mainFrame = { url: UI_URL };
   const sent: [string, unknown][] = [];
+  const zooms: number[] = [];
   const window: AppWindow = {
-    webContents: { mainFrame, send: (channel, payload) => void sent.push([channel, payload]) },
+    webContents: {
+      mainFrame,
+      send: (channel, payload) => void sent.push([channel, payload]),
+      setZoomFactor: (factor) => void zooms.push(factor),
+    },
   };
   let open: AppWindow | undefined = window;
   const answers = { messageBox: 1, openDialog: { canceled: true, filePaths: [] as string[] } };
@@ -71,7 +76,7 @@ async function setup(
     : undefined;
   const animeMap = { enabled: DEFAULT_SETTINGS.animeSeasons };
 
-  await registerHandlers({
+  const control = await registerHandlers({
     ipc,
     dialogs: {
       showMessageBox: async (box) => (boxes.push(box), { response: answers.messageBox, checkboxChecked: false }),
@@ -111,6 +116,8 @@ async function setup(
     window,
     mainFrame,
     sent,
+    zooms,
+    control,
     answers,
     boxes,
     pickers,
@@ -411,4 +418,64 @@ test("with no saved queue there is nothing to offer or restore", async (t) => {
   const { call } = await setup(t);
   assert.equal(((await call("load")) as { saved: unknown }).saved, null);
   await assert.rejects(call("restoreQueue"), /no saved queue/);
+});
+
+test("the zoom keys step the interface's size, save it and tell the window", async (t) => {
+  const { control, zooms, sent, userData, call, session } = await setup(t);
+  let described = 0;
+  const update = session.updateSettings.bind(session);
+  session.updateSettings = (settings) => (described++, update(settings));
+  await control.zoom("in");
+  await control.zoom("in");
+  assert.deepEqual(zooms, [1.1, 1.25]);
+  assert.equal(control.settings().zoom, 125);
+  assert.deepEqual(sent.filter(([channel]) => channel === "media:settings").map(([, s]) => (s as typeof DEFAULT_SETTINGS).zoom), [110, 125]);
+  const written = JSON.parse(await fs.readFile(path.join(userData, SETTINGS_FILE), "utf8"));
+  assert.equal(written.zoom, 125);
+  // At the end of the range nothing changes and nothing is sent.
+  await control.zoom("reset");
+  await control.zoom("out");
+  await control.zoom("out");
+  await control.zoom("out");
+  assert.equal(control.settings().zoom, 80);
+  const count = zooms.length;
+  await control.zoom("out");
+  assert.equal(zooms.length, count);
+  // The size from Settings is applied too; neither way describes the queue's groups again.
+  const saved = (await call("saveSettings", { ...control.settings(), zoom: 150 })) as typeof DEFAULT_SETTINGS;
+  assert.equal(saved.zoom, 150);
+  assert.equal(zooms.at(-1), 1.5);
+  assert.equal(described, 0);
+  await call("saveSettings", { ...control.settings(), nfo: !saved.nfo });
+  assert.equal(described, 1);
+  assert.equal(zooms.at(-1), 1.5);
+});
+
+test("a held zoom key saves one write at a time, ending on the last size", async (t) => {
+  const { control, userData } = await setup(t);
+  await Promise.all(["in", "in", "in", "out", "in", "in"].map((step) => control.zoom(step as "in" | "out")));
+  assert.equal(control.settings().zoom, 175);
+  const written = JSON.parse(await fs.readFile(path.join(userData, SETTINGS_FILE), "utf8"));
+  assert.equal(written.zoom, 175);
+  assert.deepEqual(await fs.readdir(userData).then((names) => names.filter((name) => name.endsWith(".tmp"))), []);
+});
+
+test("zoom keys are Ctrl, or Command on macOS, with plus, minus or 0", () => {
+  const key = (over: Partial<Parameters<typeof zoomKey>[0]>) => ({
+    type: "keyDown", key: "", code: "", control: false, meta: false, alt: false, ...over,
+  });
+  assert.equal(zoomKey(key({ control: true, key: "=" }), "linux"), "in");
+  assert.equal(zoomKey(key({ control: true, key: "+" }), "win32"), "in");
+  assert.equal(zoomKey(key({ control: true, code: "NumpadAdd", key: "+" }), "linux"), "in");
+  assert.equal(zoomKey(key({ control: true, key: "-" }), "linux"), "out");
+  assert.equal(zoomKey(key({ control: true, code: "NumpadSubtract" }), "linux"), "out");
+  assert.equal(zoomKey(key({ control: true, key: "0" }), "linux"), "reset");
+  assert.equal(zoomKey(key({ meta: true, key: "=" }), "darwin"), "in");
+  // Not Ctrl on macOS, not Command elsewhere, not with Alt, not on release, not another key.
+  assert.equal(zoomKey(key({ control: true, key: "=" }), "darwin"), undefined);
+  assert.equal(zoomKey(key({ meta: true, key: "=" }), "linux"), undefined);
+  assert.equal(zoomKey(key({ control: true, alt: true, key: "=" }), "linux"), undefined);
+  assert.equal(zoomKey(key({ control: true, key: "=", type: "keyUp" }), "linux"), undefined);
+  assert.equal(zoomKey(key({ control: true, key: "i" }), "linux"), undefined);
+  assert.equal(zoomKey(key({ key: "=" }), "linux"), undefined);
 });

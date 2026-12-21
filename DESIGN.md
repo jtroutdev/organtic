@@ -373,6 +373,8 @@ Page structure and scroll regions are built with CSS grid and `overflow`, as are
 
 Every screen is the same split: a list between 220 and 300px wide on the left, the selected item on the right. Content is never capped in width. Below 760px the split stacks.
 
+Every size is a CSS pixel, designed and reviewed at 100%. The interface size (Settings, Display, and the zoom keys) scales every size together, text, controls, spacing and edges alike, so no rule sizes text apart from the rest, and no rule reads the screen's pixel density. The breakpoints scale with it: at 200% a 1280px window lays out as 640px and the split stacks. A screen holds together from 80% to 200%.
+
 Every control is 32px tall: buttons, inputs, tabs, steps, segmented sets, list view tabs and option rows. A compact 24px button exists for use inside a table row and nowhere else.
 
 A list that can run to hundreds of rows, such as the groups on Matching, the confirmed groups on Preview, the batches in History or one batch's changes, does not draw the rows out of sight: each row takes `content-visibility: auto`, with its own resting height as the size until it has been drawn — `list-item` (60px) for a two-line list item, `change-row` (28px) for a line of a batch's changes. Every row stays in the page, so keyboard movement, find and screen readers reach all of them. Each row is a component of its own, so a change to one row redraws only that row.

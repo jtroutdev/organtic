@@ -181,13 +181,14 @@ Closing the window or quitting while a batch is being applied or undone asks fir
   <img src="docs/screenshots/history.png" width="900" alt="History: a batch that stopped when the disk filled, with each change marked done, skipped, failed or not started">
 </p>
 
-**Settings** has four parts:
+**Settings** has five parts:
 
 | Part | Holds |
 | --- | --- |
 | **Naming** | The preset or your own templates, with a live example of each |
 | **Sources** | The TMDB token, the TVDB key, the language for titles, and the Kitsu options |
 | **Adding and renaming** | The defaults for organising, subtitles, NFO files, artwork and empty folders |
+| **Display** | The interface size, from 80% to 200%: text, controls and spacing grow and shrink together |
 | **About** | The version, and where the log file is, with a button that shows it in your file manager |
 
 Settings are saved whole or not at all, so a crash while saving cannot leave half a file. If saved settings cannot be read, the app starts with the defaults, says so in a banner, and keeps the old file beside the new one as `settings-unreadable.json`, so a custom template is not lost.
@@ -216,9 +217,11 @@ The queue is saved to `queue.json` in the app's data folder, readable only by yo
 | `/` | Jump to the title search on Matching |
 | `Ctrl`+`O` / `Ctrl`+`Shift`+`O` | Add files / add a folder |
 | `Esc` | Close an open form or clear the file selection |
+| `Ctrl`+`+` / `Ctrl`+`-` | Make the interface larger or smaller; so does the scroll wheel with `Ctrl` held |
+| `Ctrl`+`0` | Put the interface back to its default size |
 | `?` | Show the shortcut list |
 
-Each list is a single tab stop, page changes move focus to the page heading, outcomes are announced to screen readers, and the interface follows the system light or dark theme. Linux and Windows have no menu bar; macOS keeps its menu in the system bar.
+Each list is a single tab stop, page changes move focus to the page heading, outcomes are announced to screen readers, and the interface follows the system light or dark theme. Linux and Windows have no menu bar; macOS keeps its menu in the system bar. The size the zoom keys reach is the one Settings shows under Display, and is kept for the next start.
 
 ## Naming
 
