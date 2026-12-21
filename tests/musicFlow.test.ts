@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { applyPlan, createPlan, followedRedirect, scanPaths, scanSaved, undoBatch } from "../core/files.ts";
+import { applyPlan, createPlan, followedRedirect, openTags, scanPaths, scanSaved, undoBatch, type FileOps } from "../core/files.ts";
 import { Providers } from "../core/providers.ts";
 import { readSavedQueue } from "../core/savedQueue.ts";
 import { bufferSource, readTags } from "../core/tags.ts";
@@ -111,7 +111,8 @@ async function setup(
     settings = {},
     root = "",
     images,
-  }: { settings?: Partial<AppSettings>; root?: string; images?: typeof fetch } = {},
+    io,
+  }: { settings?: Partial<AppSettings>; root?: string; images?: typeof fetch; io?: FileOps } = {},
 ) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "organtic-music-")));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -128,7 +129,7 @@ async function setup(
     planner: {
       createPlan,
       applyPlan: (plan, signal, onProgress) =>
-        applyPlan(plan, journals, images && { link: fs.link, rename: fs.rename, fetch: images }, signal, onProgress),
+        applyPlan(plan, journals, io ?? (images && { link: fs.link, rename: fs.rename, fetch: images }), signal, onProgress),
     },
     defer: (flush) => flush(),
   });
@@ -493,6 +494,66 @@ test("tags are off by default, and a track sharing its data through a hard link 
   assert.deepEqual([preview.counts.tags, preview.counts.untagged], [0, 1]);
   assert.match(preview.groups[0]!.items.find((item) => item.kind === "tags")!.note!, /hard link/);
   await session.apply(preview.id);
+  assert.deepEqual(await fs.readFile(path.join(dir, "seeding.flac")), roomy);
+});
+
+test("on a share that drops a moved file's fraction of a second and keeps its old name, tags are still written and undone", async (t) => {
+  const roomy = flac({ ...TAGS, TITLE: "airbag", TRACKNUMBER: 1 }, 2048);
+  const tight = flac({ ...TAGS, TITLE: "Paranoid Android", TRACKNUMBER: 2 });
+  let kept = 0;
+  // As an SMB server with a recycle bin does: the linked file keeps only the whole second of its
+  // modified time, and the name the move removes lives on out of sight, so two names are counted.
+  const share: FileOps = {
+    rename: fs.rename,
+    link: async (source, target) => {
+      await fs.link(source, target);
+      await fs.link(source, path.join(path.dirname(String(source)), "..", `.recycled-${kept++}`));
+      const { atime, mtimeMs } = await fs.stat(target);
+      await fs.utimes(target, atime, new Date(Math.floor(mtimeMs / 1000) * 1000));
+    },
+  };
+  const { dir, session, journals, album } = await setup(
+    t,
+    { "Downloads/Rip/01.flac": roomy, "Downloads/Rip/02.flac": tight },
+    { root: "Downloads", settings: { tags: true }, io: share },
+  );
+  const when = new Date(1_700_000_000_123);
+  for (const name of ["01.flac", "02.flac"]) await fs.utimes(path.join(dir, "Downloads/Rip", name), when, when);
+  session.confirm(album().key);
+  const preview = await session.preview();
+  assert.equal(preview.counts.tags, 1);
+  const result = await session.apply(preview.id);
+  assert.deepEqual(result.warnings, []);
+  assert.equal((await tagsAt(path.join(dir, "Downloads", ALBUM_DIR, "01 - Airbag.flac"))).releaseId, STANDARD);
+
+  await undoBatch(result.id, journals);
+  assert.deepEqual(await fs.readFile(path.join(dir, "Downloads/Rip/01.flac")), roomy);
+  assert.deepEqual(await fs.readFile(path.join(dir, "Downloads/Rip/02.flac")), tight);
+});
+
+test("the preview counts a track's names by its path, as applying its tags does", async (t) => {
+  const { dir } = await setup(t, { "Rip/01.flac": flac({ ...TAGS, TITLE: "Airbag", TRACKNUMBER: 1 }, 2048) });
+  const file = path.join(dir, "Rip/01.flac");
+  const plain = await openTags(file);
+  await plain.close();
+  assert.equal(plain.links, 1);
+  // As an SMB share does for a file it keeps in its recycle bin: the path counts two names,
+  // while the open file answers with the one a folder listing told the client about.
+  const shared = await openTags(file, async () => ({ nlink: 2 }));
+  await shared.close();
+  assert.equal(shared.links, 2);
+});
+
+test("a track given a second name between preview and apply keeps its tags", async (t) => {
+  const roomy = flac({ ...TAGS, TITLE: "Airbag", TRACKNUMBER: 1 }, 2048);
+  const { dir, session, album } = await setup(t, { "Downloads/Rip/01.flac": roomy }, { root: "Downloads", settings: { tags: true } });
+  session.confirm(album().key);
+  const preview = await session.preview();
+  assert.equal(preview.counts.tags, 1);
+  await fs.link(path.join(dir, "Downloads/Rip/01.flac"), path.join(dir, "seeding.flac"));
+  const result = await session.apply(preview.id);
+  assert.equal(result.warnings?.length, 1);
+  assert.match(result.warnings?.[0] ?? "", /hard link/);
   assert.deepEqual(await fs.readFile(path.join(dir, "seeding.flac")), roomy);
 });
 
