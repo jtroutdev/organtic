@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { h } from "vue";
 import { colour, dark, holds, light, rgb, solidIn } from "./colours.ts";
 import type { Rgb } from "./colours.ts";
+import { trackNumberErrors } from "../core/music.ts";
+import { episodeNumberErrors } from "../core/parse.ts";
+import { typed, unreadable } from "../src/typed.ts";
 import { drawn, words } from "./draw.ts";
 
 // Text inputs, drop-downs, tick boxes and the names around them, as docs/COMPONENTS.md gives them.
@@ -24,6 +27,23 @@ test("a text input is never spell-checked, and says when what it holds cannot be
 
 test("a number keeps its up and down arrows", () => {
   assert.doesNotMatch(read("components", "input.css") + read("components", "TextInput.vue"), /textfield|spin-button/);
+});
+
+test("what is not a number is refused, and is not taken for an empty field", async () => {
+  assert.equal(typed(""), null);
+  assert.equal(typed(" "), null);
+  assert.equal(typed(7), 7);
+  assert.equal(typed("007"), 7);
+  for (const value of [Number.NaN, -1, 1.5, "-", "1e3", "two"]) assert.ok(Number.isNaN(typed(value)), String(value));
+  // The browser calls a lone "-" empty, and says only here that it is not.
+  assert.equal(unreadable({ validity: { badInput: true } }), true);
+  assert.equal(unreadable({ validity: { badInput: false } }), false);
+  const none = typed(Number.NaN);
+  assert.match(episodeNumberErrors({ season: none, episode: 1 }).season, /leave it empty/);
+  assert.notEqual(episodeNumberErrors({ episode: 1, episodeEnd: none }).episodeEnd, "");
+  assert.match(trackNumberErrors({ disc: none, track: 1 }).disc, /leave it empty/);
+  // The field never shows NaN in place of what was typed.
+  assert.doesNotMatch(await input({ modelValue: Number.NaN, type: "number" }), /NaN/);
 });
 
 test("a field or a tick box that is held says so and stays focusable", async () => {
