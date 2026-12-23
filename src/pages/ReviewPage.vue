@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, ref, toRaw, watch } from "vue";
 import { commonFolder } from "../../core/paths.ts";
 import type {
   Catalogue,
@@ -56,6 +56,7 @@ import {
   nameOf,
   plural,
   run,
+  runAside,
   selectNext,
   store,
   unconfirmed,
@@ -133,12 +134,18 @@ const NUMBERINGS: [Catalogue, string, string?][] = [
 // Everything known about a candidate stays in a dialog until it is needed to tell two apart.
 const details = ref<InstanceType<typeof CandidateDetails>>();
 /** The match being switched to, while what its files will be called is fetched. */
-const choosing = ref<{ key: string; index: number } | null>(null);
+const choosing = ref<{ key: string; index: number; from: number | null } | null>(null);
+/** The match in use, which stays the one it was until the files have their names from another. */
+const inUse = computed(() =>
+  choosing.value?.key === group.value?.key ? (choosing.value?.from ?? null) : (group.value?.chosen ?? null),
+);
 async function choose(index: number) {
-  const { key } = group.value!;
-  choosing.value = { key, index };
-  await run(() => api.choose(key, index));
-  choosing.value = null;
+  const { key, chosen } = group.value!;
+  const mine = { key, index, from: chosen };
+  choosing.value = mine;
+  await runAside(() => api.choose(key, index));
+  // Another group's match may be on its way by now.
+  if (toRaw(choosing.value) === mine) choosing.value = null;
   await nextTick();
   // The button that was pressed goes once its match is in use. The keyboard stays on that card,
   // unless the person has moved on meanwhile.
@@ -166,9 +173,14 @@ const nothing = computed(() =>
 );
 
 const reading = useHeld(() => !!store.reading);
+/** Holds what acts on the group on screen: its own lookup, which holds no other group, or an action. */
 const busy = computed(() => store.busy || group.value?.status === "matching");
-/** Files are being matched or are held up from it. Switching to another match is neither. */
-const matching = computed(() => (store.busy && !choosing.value) || group.value?.status === "matching");
+/** The group is being looked up. Switching to another match shows on that match's card instead. */
+const matching = computed(
+  () => group.value?.status === "matching" && choosing.value?.key !== group.value.key,
+);
+/** Its lookup has lasted long enough to say why the match cannot be confirmed yet. */
+const unsettled = useHeld(() => group.value?.status === "matching");
 // The file set aside that is on its way into the queue, shown on its own button.
 const including = ref<string | null>(null);
 async function include(fileId: string) {
@@ -572,6 +584,8 @@ async function saveNumbers(fileId: string, thenNext = false) {
       episodeEnd: typed(episodeEnd),
     });
     announce("Season and episode updated.");
+    // The rest of the window can be used meanwhile, so another file or group may be on screen.
+    if (editing.value !== fileId) return;
     if (thenNext) await onward(fileId);
     else closeEdit(fileId);
   } catch (error) {
@@ -592,6 +606,7 @@ async function saveTrack(fileId: string, thenNext = false) {
       track: typed(trackNumbers.value.track)!,
     });
     announce("Disc and track updated.");
+    if (editing.value !== fileId) return;
     if (thenNext) await onward(fileId);
     else closeEdit(fileId);
   } catch (error) {
@@ -599,12 +614,12 @@ async function saveTrack(fileId: string, thenNext = false) {
   }
 }
 const setNumbering = (numbering: Catalogue) =>
-  run(async () => {
+  runAside(async () => {
     await api.setNumbering(group.value!.key, numbering);
     announce(`Numbered as ${numbering === "tvdb" ? "TVDB" : "TMDB"} lists them.`);
   });
 const setOrdering = (id: string | null, keepNumbers: boolean) =>
-  run(async () => {
+  runAside(async () => {
     await api.setOrdering(group.value!.key, id, keepNumbers);
     announce("Episode order updated.");
   });
@@ -686,7 +701,6 @@ async function search() {
               aria-label="Merge the selected groups"
               :blocked="mixed ? 'An album cannot be merged with a film or show' : undefined"
               :disabled="store.busy"
-              :loading="store.busy && !choosing"
               @click="startMerge('ticked')"
             >
               Merge
@@ -752,8 +766,8 @@ async function search() {
               variant="quiet"
               aria-haspopup="dialog"
               aria-label="Merge this group into another"
-              :disabled="store.busy"
-              :loading="store.busy && !choosing"
+              :disabled="busy"
+              :loading="matching"
               @click="startMerge('group')"
             >
               Merge
@@ -770,7 +784,8 @@ async function search() {
             <ActionButton
               v-if="group.status !== 'confirmed' && match"
               variant="primary"
-              :disabled="busy"
+              :blocked="unsettled ? 'It is still being looked up' : undefined"
+              :disabled="busy && !unsettled"
               @click="confirmAndNext"
             >
               Confirm and next
@@ -870,7 +885,7 @@ async function search() {
               :key="idOf(candidate)"
               :candidate="candidate"
               :source="SOURCES[candidate.provider]"
-              :chosen="group.chosen === index"
+              :chosen="inUse === index"
               :album="candidate.kind === 'music'"
               :disabled="busy"
               :loading="choosing?.key === group.key && choosing.index === index"
@@ -1024,7 +1039,7 @@ async function search() {
                 >
                 <StatusText v-else-if="file.issue" tone="warn">{{ file.issue }}</StatusText>
                 <span v-else-if="file.target" class="new"><span class="sr-only">becomes </span><FilePath :path="file.target" :within="folders.target" /></span>
-                <span v-else class="supporting">Appears once a match is chosen.</span>
+                <span v-else class="supporting">Appears once {{ group.status === "matching" ? "it is looked up" : "a match is chosen" }}.</span>
                 <form
                   v-if="editing === file.id && (numbered || isProblem(file))"
                   class="row numbers edit"
@@ -1075,7 +1090,7 @@ async function search() {
                   </template>
                   <template v-if="isProblem(file)">
                     <!-- Both move on to the next problem. -->
-                    <ActionButton v-if="numbered" size="small" type="submit" :aria-label="saveName" :disabled="busy">
+                    <ActionButton v-if="numbered" size="small" type="submit" :aria-label="saveName" :disabled="busy" :loading="matching">
                       Save
                     </ActionButton>
                     <ActionButton
@@ -1088,7 +1103,7 @@ async function search() {
                     </ActionButton>
                   </template>
                   <template v-else>
-                    <ActionButton size="small" type="submit" :aria-label="saveName" :disabled="busy">Save</ActionButton>
+                    <ActionButton size="small" type="submit" :aria-label="saveName" :disabled="busy" :loading="matching">Save</ActionButton>
                     <ActionButton variant="quiet" size="small" @click="closeEdit(file.id)">Cancel</ActionButton>
                   </template>
                   <!-- Last, so that the buttons stay where they are when it appears. -->
@@ -1154,7 +1169,7 @@ async function search() {
     <CandidateDetails
       ref="details"
       :candidates="group?.candidates ?? []"
-      :chosen="group?.chosen ?? null"
+      :chosen="inUse"
       :disabled="busy"
       @choose="choose"
     />

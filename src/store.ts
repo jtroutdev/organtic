@@ -189,10 +189,11 @@ export function fail(error: unknown) {
   store.error = messageOf(error);
   store.failures++;
 }
-/** Runs one user action: shows it as busy and turns a failure into a message on screen. */
-export async function run<T>(action: () => Promise<T>): Promise<T | undefined> {
-  actions++;
-  store.busy = true;
+/**
+ * Runs an action whose work shows on its own group, such as switching to another match, and
+ * turns a failure into a message on screen. The rest of the window is not held for it.
+ */
+export async function runAside<T>(action: () => Promise<T>): Promise<T | undefined> {
   // The last message stays while the action is tried again, so the page does not jump twice.
   const before = store.failures;
   try {
@@ -203,6 +204,17 @@ export async function run<T>(action: () => Promise<T>): Promise<T | undefined> {
   } catch (error) {
     fail(error);
     return undefined;
+  }
+}
+/**
+ * Runs one user action as `runAside` does, and holds the window until it returns. Requests that
+ * start lookups return once the queue has the change, so the window is never held for a source.
+ */
+export async function run<T>(action: () => Promise<T>): Promise<T | undefined> {
+  actions++;
+  store.busy = true;
+  try {
+    return await runAside(action);
   } finally {
     store.busy = --actions > 0;
   }
@@ -440,8 +452,7 @@ function follow(reading: Reading | null) {
   store.reading = ended && !arriving ? null : reading;
   if (reading?.added === undefined) return;
   const { files, added, unread } = reading;
-  // Matching has the files now, though their lookups may take a while yet, and it lists what could
-  // not be read.
+  // Matching has the files now, while their lookups run, and it lists what could not be read.
   if (store.page === "add" && (added || unread)) void go("review");
   if (!added)
     store.nothing = files

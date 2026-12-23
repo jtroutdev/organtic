@@ -132,7 +132,7 @@ The header shows the four steps, **Add files**, **Matching**, **Preview** and **
 
 ### 2. Matching
 
-Files are grouped by show, film or album and looked up straight away, three groups at a time. A panel over the bottom of the queue shows how many are done, with a bar and a **Stop** button; groups not looked up yet keep any match they already had and can be searched by hand. When a source says it is busy, as MusicBrainz often does, every lookup waits for it, and the panel says which source and counts down to the next try, so a long wait does not look as if it has stopped. The same panel then offers **Confirm all** for the clear matches.
+Files are grouped by show, film or album and looked up straight away, three groups at a time. A panel over the bottom of the queue shows how many are done, with a bar and a **Stop** button; groups not looked up yet keep any match they already had and can be searched by hand. You do not have to wait for it: groups that are done can be confirmed, searched, merged or removed, and more files added, while the rest are looked up. What you ask for yourself goes ahead of the line, and **Stop** leaves it running. When a source says it is busy, as MusicBrainz often does, every lookup waits for it, and the panel says which source and counts down to the next try, so a long wait does not look as if it has stopped. The same panel then offers **Confirm all** for the clear matches.
 
 Each group is one of:
 

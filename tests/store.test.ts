@@ -14,6 +14,7 @@ import {
   restoreProblems,
   restoreQueue,
   run,
+  runAside,
   runBatch,
   selectNext,
   showBatch,
@@ -97,6 +98,24 @@ test("a failed request becomes a message, without the wrapping Electron adds", a
   // A request that works clears the last message and leaves nothing busy.
   assert.equal(await run(async () => "done"), "done");
   assert.equal(store.error, "");
+});
+
+test("what one group waits for does not hold the window, and still says why it failed", async () => {
+  fakeApi();
+  let end = () => {};
+  const choosing = runAside(() => new Promise<void>((resolve) => (end = resolve)));
+  assert.equal(store.busy, false);
+  // An action beside it holds the window only for as long as it takes itself.
+  const adding = run(async () => "added");
+  assert.equal(store.busy, true);
+  assert.equal(await adding, "added");
+  assert.equal(store.busy, false);
+  end();
+  await choosing;
+  await runAside(async () => {
+    throw new Error("Search again and choose a result.");
+  });
+  assert.deepEqual([store.error, store.busy], ["Search again and choose a result.", false]);
 });
 
 test("confirming moves to the next group still needing attention, wrapping round", async () => {
