@@ -63,7 +63,7 @@ Organtic is an independent desktop application built with Electron and Vue on a 
 - **Plex and Jellyfin naming, or your own.** Presets, or templates built from placeholders with a live example.
 - **Anime handled properly.** Fansub names, absolute numbering, and Kitsu entries placed in the season Plex expects.
 - **Sidecars come along.** Subtitles, NFO files and artwork move with their video, and new NFO files and artwork can be written.
-- **A preview that is the plan.** A folder tree of every change, with problems shown on the files involved and Apply held until they are settled.
+- **A preview that is the plan.** Every change as its old name beside its new one, in the folders it will be in, with problems shown on the files involved and Apply held until they are settled.
 - **Undo.** Every batch is journaled before it runs. History lists each one, shows what became of every change, and puts it back.
 - **Private.** No analytics, accounts, background scans or automatic jobs. A search sends a title, never media bytes or full paths.
 - **Usable without a mouse.** Shortcuts throughout, a single tab stop per list, and outcomes announced to screen readers.
@@ -118,11 +118,13 @@ It should say the verification succeeded and name the release workflow and the c
 
 ## The workflow
 
-The header shows the four steps, **Add files**, **Matching**, **Preview** and **Done**, with the number of groups in the queue and the number confirmed. A step you can go to is a button. **History** and **Settings** sit beside them and each has a Back button named for the step it returns to.
+The header shows the four steps, **Add files**, **Matching**, **Preview** and **Done**, with the number of groups in the queue and the number confirmed. A step you can go to is a button. **History** and **Settings** sit beside them; while one is open, the step you left is outlined in the header and takes you back to it.
 
 ### 1. Add files
 
-- Add files or a folder with the buttons, or drop them on the window. The file browser reopens where it was last used.
+- Add files or a folder with the buttons, or drop them on the window, on any page while no batch is running. While files are held over it the window says that letting go adds them. The file browser reopens where it was last used.
+- While files are read, the app counts those found so far and offers **Stop**, which adds none of them. Matching opens as soon as they are in the queue; their matches are looked up from there.
+- When nothing was added, a banner says why: no video or music files were found, or they are in the queue already.
 - Folders are read recursively. Hidden entries and symbolic links are skipped.
 - Samples, trailers, and extras are set aside. They are listed under the group list on Matching and can be included by hand.
 - One folder that cannot be read does not fail the import. Everything else is taken, and Matching lists what could not be read or would not be followed, each with why.
@@ -130,7 +132,7 @@ The header shows the four steps, **Add files**, **Matching**, **Preview** and **
 
 ### 2. Matching
 
-Files are grouped by show, film or album and looked up straight away, three groups at a time. A panel over the bottom of the queue shows how many are done, with a bar and a button to cancel the rest; cancelled groups keep any match they already had and can be searched by hand. When a source says it is busy, as MusicBrainz often does, every lookup waits for it, and the panel says which source and counts down to the next try, so a long wait does not look as if it has stopped.
+Files are grouped by show, film or album and looked up straight away, three groups at a time. A panel over the bottom of the queue shows how many are done, with a bar and a **Stop** button; groups not looked up yet keep any match they already had and can be searched by hand. When a source says it is busy, as MusicBrainz often does, every lookup waits for it, and the panel says which source and counts down to the next try, so a long wait does not look as if it has stopped. The same panel then offers **Confirm all** for the clear matches.
 
 Each group is one of:
 
@@ -140,13 +142,13 @@ Each group is one of:
 | **Check this match** | The closest result, not a certain one |
 | **Choose a match** | Nothing fits, or several fit equally |
 
-Work down the list. Each group shows a note saying how it was read and matched, the alternatives as a strip of poster cards with their details a click away, and every file's current and new name side by side.
+Work down the list. Each group says under its name how it was read and matched, the alternatives as a strip of poster cards with their details a click away, and every file's current and new name side by side.
 
-- **Confirm or change the match.** Use **Confirm and next**, pick another result, or search again with a different title, type (Film, TV or Anime), or source. **Confirm N suggested** confirms all the clear matches at once.
-- **Step through problems.** The file list's header counts the group's problems and steps back and forth through them, by button or `F8` and `Shift`+`F8`. The problem in hand opens its form where it sits; saving, or leaving the file out, moves on to the next. A file left out can be included again.
+- **Confirm or change the match.** Use **Confirm and next**, pick another result, or search again with a different title, type (Film, TV or Anime), or source. **Confirm all**, in the bar over the bottom of the queue, confirms all the clear matches at once.
+- **Step through problems.** The file list's header counts the group's problems and steps back and forth through them, by button or `F8` and `Shift`+`F8`. The problem in hand opens its form where it sits; saving, or **Leave out**, moves on to the next. A file left out can be included again.
 - **Fix a number.** A wrongly read or missing season or episode number can be corrected per file; leave the season empty for an absolute episode number. A file whose episode still cannot be found is left where it is.
-- **Fix the grouping.** Tick one or more files and move them to another group or to a new group of their own, or merge a whole group into another. Moved files take on the destination group's match and type.
-- **Work on several groups.** Each group has a tick box, with select-all beside the filters, to merge or remove groups together. `Shift`-click ticks a range and `Ctrl`-click ticks without opening.
+- **Fix the grouping.** Tick one or more files (`Shift`-click ticks a range, `Escape` clears the ticks, and the arrow keys go from file to file) and move them, from the bar that opens at the bottom of the window, to another group or to a new group of their own, or merge a whole group into another, chosen in a dialog. Music and video cannot share a group. Moved files take on the destination group's match and type.
+- **Work on several groups.** Each group has a tick box, with select-all beside the filters. While any are ticked, the bar at the bottom of the queue merges or removes them together. `Shift`-click ticks a range, `Ctrl`-click ticks without opening, and `Esc` or the select-all box clears the ticks.
 - **Sort the files.** A column heading sorts ascending, then descending, then puts the queue's order back. Stepping through problems follows the order on screen.
 - **Wrong values are marked where they were typed.** A bad season or episode, an empty search, a faulty template or a rejected key marks its own field and says why beside it.
 
@@ -155,27 +157,28 @@ Work down the list. Each group shows a note saying how it was read and matched, 
 Preview opens once every group is confirmed or removed.
 
 <p align="center">
-  <img src="docs/screenshots/preview.png" width="900" alt="The Preview step: counts of what will change, the confirmed groups, and the selected show's new folders and file names">
+  <img src="docs/screenshots/preview.png" width="900" alt="The Preview step: the confirmed groups on the left, and the selected show's new folders and file names on the right, under a bar with the summary and the batch's options">
 </p>
 
-- The confirmed groups are shown as a folder tree with counts. While the preview is being built the page keeps its shape, outlined.
-- Problems such as two different episodes getting the same name are shown on the files involved and block Apply until one is left out.
+- It opens on a **Summary**: how many files, folders and images the batch covers, what stands in its way, and which folders left empty will be removed. **Summary**, above the changes, brings it back.
+- Each confirmed group, chosen from the list, is shown with every old name on the left and its new name on the right, in the tree of folders they will be in. While the preview is being built the page keeps its shape, outlined.
+- Problems such as two different episodes getting the same name are shown on the files involved and block Apply until one is left out. The summary counts them and opens the first.
 - [Copies of the same title](#copies-of-the-same-title) are kept as versions, and likely exact duplicates are pointed out with an offer to leave them out.
 - Each group can be given [its own destination folder](#where-files-go).
 - The folders a batch writes to are checked for being writable and for room for the NFO files, artwork and history record, here and again before the batch starts. System errors are put in plain words with their path.
-- The options menu holds the choices for this batch, such as removing folders left empty.
+- **Options** holds the choices for this batch, such as removing folders left empty.
 
 ### 4. Apply
 
-**Apply** starts the batch straight away: Preview is the confirmation, so no dialog asks again. Renamed files leave the queue; everything else stays. If a file changed or a destination appeared since the preview, the batch stops before renaming anything, the queue keeps every confirmed match, and Preview is built again for you to check and apply. The wizard ends on **Done**, which says how many operations completed and where.
+**Apply** starts the batch straight away: Preview is the confirmation, so no dialog asks again. Renamed files leave the queue; everything else stays. If a file changed or a destination appeared since the preview, the batch stops before renaming anything, the queue keeps every confirmed match, and Preview is built again for you to check and apply. The wizard ends on **Done**, which says how many changes were made and where, and lists any that could not be made with the reason. A batch that ends early lands there too: it says why it stopped and how many changes were made, with the way to History.
 
-Once pressed, **Apply** stops responding and counts the changes made. Before the first change it checks that every file is still where Preview found it, which can take a while on a network share. The list then follows the batch: the group being worked on is selected, and each change is marked as it is made. The window holds still until the batch ends: the list, the options, the steps, History, Settings and adding files all wait, so nothing you click by mistake can change or cancel it. **Stop** is the one way to end it early, and asks once more before it does. When the batch is done, its buttons wait a moment before they respond, so a click meant for Apply does not leave the page. Undoing in History counts on its button the same way. Stop lets the file in hand finish and records where the batch stopped, and History can undo what was done.
+Once pressed, **Apply** stops responding and counts the changes made. Before the first change it checks that every file is still where Preview found it, which can take a while on a network share. The list then follows the batch: the group being worked on is selected, each change is marked **Done** as it is made, and a group turns green when all of its changes are. The window holds still until the batch ends: the list, the options, the steps, History, Settings and adding files all wait, so nothing you click by mistake can change or cancel it. **Stop** is the one way to end it early, and asks once more before it does. When the batch is done, its buttons wait a moment before they respond, so a click meant for Apply does not leave the page. Undoing in History counts on its button the same way. Stop lets the file in hand finish and records where the batch stopped, and History can undo what was done.
 
-Closing the window or quitting while a batch is being applied or undone asks first: **Keep open**, **Close when finished**, or **Stop and close**. Stopping lets the file in hand finish, records where the batch stopped, and then closes; History shows the batch as stopped and can undo what was done. A stopped undo carries on from where it stopped when you undo the batch again.
+Closing the window or quitting while a batch is being applied or undone asks first: **Keep open**, **Close when finished**, or **Stop and close**. Stopping lets the file in hand finish, records where the batch stopped, and then closes; History shows the batch as **Stopped**, or as **Interrupted** when something other than you ended it, and can undo what was done. A stopped undo carries on from where it stopped when you undo the batch again.
 
 ### History and Settings
 
-**History** lists every batch and can undo it. For a batch that stopped, it shows what became of each change (done, failed, skipped or not started), with the reason it stopped given once at the top. A batch the app died in is told apart from one that failed. A batch that finished, or has been undone, can be removed with **Remove from History** once you no longer need to undo it; this asks first, deletes only the app's record of the batch and moves no file. A batch that stopped part-way stays until it has been undone, and an unreadable record is left for recovery by hand.
+**History** lists every batch and can undo it; **Undo** asks once more, on the page, before it moves anything. For a batch that stopped, it shows what became of each change (done, failed, skipped or not started), with the reason it stopped given once at the top. A batch the app died in is told apart from one that failed. A batch that finished, or has been undone, can be removed with **Remove** once you no longer need to undo it; this asks first, deletes only the app's record of the batch and moves no file. A batch that stopped part-way stays until it has been undone, and an unreadable record is left for recovery by hand.
 
 <p align="center">
   <img src="docs/screenshots/history.png" width="900" alt="History: a batch that stopped when the disk filled, with each change marked done, skipped, failed or not started">
@@ -199,9 +202,9 @@ The log file holds what a bug report needs and nothing more: when the app starte
 
 The queue's choices are saved as you work, so closing Organtic or a crash does not lose an hour of matching. What is saved is which files each group holds, the match you confirmed, the episode order and numbering you chose, the season and episode numbers you corrected, the files you left out or included, and the folder chosen for a group. Matches the app only suggested are not saved; they are looked up again.
 
-When Organtic opens with an empty queue and a saved one is waiting, **Add files** offers it with **Restore queue**, saying when it was saved and how many files and confirmed groups it holds. It is offered rather than restored unasked, so a queue that brings the app down cannot do so at every start. Adding files instead starts a new queue, which takes the saved one's place.
+When Organtic opens with an empty queue and a saved one is waiting, **Add files** offers it with **Restore**, saying when it was saved and how many files and confirmed groups it holds. It is offered rather than restored unasked, so a queue that brings the app down cannot do so at every start. Adding files instead starts a new queue, which takes the saved one's place.
 
-Restoring finds every file again as an import would: a file that has gone, become a link, or left the folder it was added from is listed in a banner and left out, never dropped silently. A file found with a different size keeps its group, but numbers corrected by hand for it are dropped. A chosen folder that is gone, or now on another drive, is dropped and said. Confirmed groups are looked up again with their match.
+Restoring finds every file again as an import would, and counts them on its button as it goes: a file that has gone, become a link, or left the folder it was added from is listed in a banner and left out, never dropped silently. A file found with a different size keeps its group, but numbers corrected by hand for it are dropped. A chosen folder that is gone, or now on another drive, is dropped and said. Confirmed groups are looked up again with their match.
 
 The queue is saved to `queue.json` in the app's data folder, readable only by you, and removed when the queue is emptied. It holds the paths of your files. A file that cannot be read is kept beside it as `queue-unreadable.json` and the start-up banner says so.
 
@@ -216,7 +219,7 @@ The queue is saved to `queue.json` in the app's data folder, readable only by yo
 | `F8` / `Shift`+`F8` | Next or previous problem in the group's files on Matching |
 | `/` | Jump to the title search on Matching |
 | `Ctrl`+`O` / `Ctrl`+`Shift`+`O` | Add files / add a folder |
-| `Esc` | Close an open form or clear the file selection |
+| `Esc` | Close what is open, such as a dialog or a form, or clear the selection |
 | `Ctrl`+`+` / `Ctrl`+`-` | Make the interface larger or smaller; so does the scroll wheel with `Ctrl` held |
 | `Ctrl`+`0` | Put the interface back to its default size |
 | `?` | Show the shortcut list |

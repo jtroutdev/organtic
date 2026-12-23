@@ -31,6 +31,7 @@ Read the file that matches the work before starting it. Each one opens with its 
 | File                                             | Read it when                                                                  |
 | ------------------------------------------------ | ----------------------------------------------------------------------------- |
 | [DESIGN.md](DESIGN.md)                           | Changing anything a person sees: `src/`, `index.html`, a component, a style   |
+| [docs/COMPONENTS.md](docs/COMPONENTS.md)         | Adding or changing a button, or any component it covers: which one, how it looks, what it says |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)     | Changing `core/` or `desktop/`, the IPC contract, the journal or a provider   |
 | [docs/VALIDATION.md](docs/VALIDATION.md)         | Claiming something is tested, or adding or removing a test                    |
 | [CONTRIBUTING.md](CONTRIBUTING.md)               | Opening a pull request; what a change needs before it merges                  |
@@ -51,7 +52,7 @@ The rules most often broken, all of which DESIGN.md states in full:
 - The window never scrolls; only lists do. Vertical space is the scarcest thing.
 - Space by density (24 / 16 / 8 / 4) with spacing variables, from `gap` first, then `padding`, never margin.
 - A component's rules live in its own scoped style block. `src/style.css` is for what the whole app shares. No inline styles.
-- Colours are oklch tokens. No raw colour, size or duration in a component rule.
+- Colours are oklch, in scales that roles point at. A component uses a role and one of the seven text styles; never a scale step or a raw colour, size, weight or duration.
 
 When a change settles a new design rule or alters one, update DESIGN.md in the same change.
 

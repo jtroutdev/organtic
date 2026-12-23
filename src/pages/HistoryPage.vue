@@ -1,36 +1,46 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import type { BatchChange, BatchStatus, ChangeOutcome } from "../../core/types.ts";
+import { byPerson } from "../../core/batch.ts";
+import type { BatchChange, BatchStatus, BatchSummary, ChangeOutcome } from "../../core/types.ts";
 import ActionButton from "../components/ActionButton.vue";
 import ChangeRow from "../components/ChangeRow.vue";
+import InlineAsk from "../components/InlineAsk.vue";
+import ItemHeader from "../components/ItemHeader.vue";
+import ListHeader from "../components/ListHeader.vue";
+import PaneSection from "../components/PaneSection.vue";
 import ListItem from "../components/ListItem.vue";
 import NoticeBanner from "../components/NoticeBanner.vue";
-import PageHeading from "../components/PageHeading.vue";
-import SegmentedSet from "../components/SegmentedSet.vue";
+import PageArea from "../components/PageArea.vue";
+import ViewTab from "../components/ViewTab.vue";
+import { vTip } from "../tip.ts";
+import SkeletonBlock from "../components/SkeletonBlock.vue";
 import SplitView from "../components/SplitView.vue";
 import StatusPill from "../components/StatusPill.vue";
-import SurfaceCard from "../components/SurfaceCard.vue";
 import { focusOn } from "../focus.ts";
+import type { Tone } from "../tone.ts";
 import {
   announce,
   api,
   loadHistory,
   plural,
-  resume,
-  resumeLabel,
   run,
   runBatch,
+  sentence,
   showBatch,
   stop,
   store,
 } from "../store.ts";
 
-const STATUS: Record<BatchStatus, [tone: string, label: string]> = {
+const STATUS: Record<BatchStatus | "stopped", [tone: Tone, label: string]> = {
   complete: ["ok", "Complete"],
-  interrupted: ["warn", "Interrupted"],
+  interrupted: ["bad", "Interrupted"],
+  stopped: ["warn", "Stopped"],
   undone: ["off", "Undone"],
   damaged: ["bad", "Unreadable"],
 };
+/** A batch the person ended is told apart from one that something went wrong in. */
+const stateOf = (item: BatchSummary) =>
+  STATUS[item.status === "interrupted" && byPerson(item.stopped) ? "stopped" : item.status];
 const batch = computed(
   () =>
     store.batches.find((item) => item.id === store.batchSelected) ??
@@ -44,6 +54,14 @@ const changes = computed(() =>
 );
 // Rows that stand in while the changes load: as many as there will be, up to a screenful.
 const LOADING = 8;
+/** Batches that stand in while History is read for the first time, when how many there are is not known. */
+const UNKNOWN = 3;
+const refreshing = ref(false);
+async function refresh() {
+  refreshing.value = true;
+  await loadHistory();
+  refreshing.value = false;
+}
 /** How many changes are listed at first, and how many more each press adds. */
 const PAGE = 200;
 const MORE = 500;
@@ -80,7 +98,16 @@ const KINDS = {
   download: "downloaded artwork",
   tag: "album tags written",
 };
-const OUTCOME: Record<ChangeOutcome, [tone: string, label: string]> = {
+/** A change's two sides: a file's old and new name, or what was made, or the folder that went. */
+function namesOf({ type, source, target }: BatchChange) {
+  const after = short(target);
+  if (type === "rmdir") return { before: `${after}/`, gone: KINDS.rmdir };
+  if (type === "move" || type === "rename")
+    return { before: short(source ?? ""), beforeTip: source, after };
+  if (type === "mkdir") return { what: KINDS.mkdir, after: `${after}/` };
+  return { what: type === "download" || type === "tag" ? KINDS[type] : "new metadata file", after };
+}
+const OUTCOME: Record<ChangeOutcome, [tone: Tone, label: string]> = {
   done: ["ok", "Done"],
   failed: ["bad", "Failed"],
   skipped: ["warn", "Skipped"],
@@ -105,20 +132,36 @@ const when = (value: string) =>
 // The undo button stays where it was pressed and says how far the undo has got.
 const undoLabel = computed(() => {
   const undoing = store.progress?.kind === "undo" ? store.progress : null;
-  if (store.batch !== "undo")
-    return batch.value?.status === "interrupted" ? "Put the moved files back" : "Undo this batch";
+  if (store.batch !== "undo") return "Undo";
   if (store.stopping) return "Stopping";
   return undoing ? `Putting back ${undoing.done} of ${undoing.total}` : "Putting back";
 });
+const undoable = computed(() => batch.value?.status === "complete" || batch.value?.status === "interrupted");
+// Both actions on a batch ask once more, in their own place: an undo moves files, and a record
+// that is removed cannot be brought back.
+const asking = ref<"undo" | "remove" | null>(null);
+watch(() => batch.value?.id, () => (asking.value = null));
+async function keep() {
+  const asked = asking.value;
+  asking.value = null;
+  await focusOn(`#batch-${asked}`);
+}
 async function undo(id: string) {
+  asking.value = null;
+  // The button stops responding, and is gone once the batch is undone: focus waits on the heading.
+  void focusOn("main h1");
   await runBatch("undo", () => api.undo(id), async (result) => {
     await loadHistory();
-    if (result && !result.canceled) announce("Batch undone.");
+    if (result) announce("Batch undone.");
   });
 }
+async function stopUndo() {
+  await stop();
+  await focusOn("main h1");
+}
 async function remove(id: string) {
-  const result = await run(() => api.removeBatch(id));
-  if (!result || result.canceled) return;
+  asking.value = null;
+  if (!(await run(() => api.removeBatch(id)))) return focusOn("#batch-remove");
   await loadHistory();
   announce("Batch removed from History.");
   // The button pressed is gone: focus goes to the batch now selected, or the page.
@@ -128,139 +171,168 @@ async function remove(id: string) {
 
 <template>
   <div class="page">
-    <div class="above">
-      <PageHeading title="History">
-        Every batch is recorded so it can be put back.
-        <template #actions>
-          <div class="row">
-            <ActionButton :disabled="store.busy" @click="loadHistory">Refresh</ActionButton>
-            <ActionButton :disabled="!!store.batch" @click="resume">Back to {{ resumeLabel() }}</ActionButton>
-          </div>
-        </template>
-      </PageHeading>
-    </div>
-    <SurfaceCard v-if="!batch">
-      <p>No batches yet. Applied changes will be listed here.</p>
-    </SurfaceCard>
+    <SplitView v-if="!store.historyRead && store.busy" list="Batches" detail="Selected batch" aria-busy="true">
+      <template #head>
+        <ListHeader name="History"><ActionButton disabled>Refresh</ActionButton></ListHeader>
+      </template>
+      <template #side><ListItem v-for="n in UNKNOWN" :key="n" /></template>
+      <template #item><ItemHeader>
+        <div class="row title"><SkeletonBlock /><SkeletonBlock shape="pill">Complete</SkeletonBlock></div>
+        <template #action><SkeletonBlock shape="button">Undo</SkeletonBlock></template>
+        <template #more><SkeletonBlock width="long" /></template>
+      </ItemHeader></template>
+      <PaneSection kind="rows"><div class="scroll"><ChangeRow v-for="n in LOADING" :key="n" /></div></PaneSection>
+    </SplitView>
+    <PageArea v-else-if="!store.historyRead" label="History">
+      <template #head><ItemHeader><h1 tabindex="-1">History could not be read</h1><template #action><ActionButton @click="refresh">Refresh</ActionButton></template></ItemHeader></template>
+      <p>The batches you applied are kept in files of their own, and nothing in them has changed.</p>
+    </PageArea>
+    <PageArea v-else-if="!batch" label="History">
+      <template #head><ItemHeader><h1 tabindex="-1">No batches yet</h1></ItemHeader></template>
+      <p>Every batch you apply is recorded here, so it can be put back.</p>
+    </PageArea>
     <SplitView v-else :current="batch.id" list="Batches" detail="Selected batch">
+      <template #head>
+        <ListHeader name="History"><ActionButton :loading="refreshing" :disabled="store.busy" @click="refresh">Refresh</ActionButton></ListHeader>
+      </template>
       <template #side>
         <ListItem
           v-for="item in store.batches"
           :key="item.id"
           :current="item.id === batch.id"
-          :tone="STATUS[item.status][0]"
-          :note="STATUS[item.status][1]"
-          :count="item.count"
-          unit="operations"
+          :tone="stateOf(item)[0]"
+          :note="stateOf(item)[1]"
+          :count="item.status === 'damaged' ? ' ' : item.count"
+          :unit="item.status === 'damaged' ? undefined : 'change'"
           @click="showBatch(item.id)"
         >
           {{ when(item.createdAt) }}
         </ListItem>
       </template>
-      <div class="row between">
-        <h2 class="title">{{ when(batch.createdAt) }}</h2>
-        <StatusPill :tone="STATUS[batch.status][0]">{{ STATUS[batch.status][1] }}</StatusPill>
-      </div>
-      <p class="muted">
-        {{ batch.count }} operations<template v-if="root">
-          in <span class="mono">{{ root }}</span></template
-        >
-      </p>
-      <NoticeBanner v-if="batch.status === 'interrupted'" tone="bad"
-        ><b v-if="batch.stopped">{{ within(batch.stopped).replace(/[^.!?]$/, "$&.") }}</b> This batch
-        stopped before it finished: {{ tally }}. Undo puts back what was
-        done.</NoticeBanner
-      >
-      <NoticeBanner v-if="batch.status === 'damaged'" tone="bad"
-        >This record could not be read, so the batch cannot be undone from
-        here.</NoticeBanner
-      >
-      <div v-if="batch.count" class="fill">
-        <div class="head">
-          <h3 class="label">What changed</h3>
-          <SegmentedSet
-            v-if="mixed"
-            v-model="filter"
-            label="Which changes to list"
-            :options="FILTERS"
-          />
-        </div>
-        <div v-if="!changes" class="scroll" aria-busy="true">
-          <ChangeRow v-for="index in Math.min(batch.count, LOADING)" :key="index" />
-        </div>
-        <div v-else class="scroll" tabindex="-1">
-          <template v-for="(op, index) in visible" :key="index">
-            <ChangeRow
-              v-if="op.type === 'move' || op.type === 'rename'"
-              :before="short(op.source ?? '')"
-              :before-tip="op.source"
-              :after="short(op.target)"
-              :after-tip="op.target"
-              :outcome="mixed ? OUTCOME[op.outcome] : undefined"
-              :reason="reasonOf(op)"
-              renamed
+      <template #item><ItemHeader>
+          <div class="row">
+            <h2 class="title">{{ when(batch.createdAt) }}</h2>
+            <StatusPill :tone="stateOf(batch)[0]">{{ stateOf(batch)[1] }}</StatusPill>
+          </div>
+          <template #action>
+            <InlineAsk
+              v-if="asking === 'remove'"
+              question="Remove this record? The batch can no longer be undone."
+              keep="Keep"
+              act="Remove"
+              removes
+              :disabled="store.busy"
+              @keep="keep"
+              @act="remove(batch.id)"
             />
-            <ChangeRow
-              v-else
-              :before="KINDS[op.type as keyof typeof KINDS] ?? 'new metadata file'"
-              :after="short(op.target)"
-              :after-tip="op.target"
-              :outcome="mixed ? OUTCOME[op.outcome] : undefined"
-              :reason="reasonOf(op)"
+            <InlineAsk
+              v-else-if="asking === 'undo'"
+              question="Put every file back where it was?"
+              keep="Keep"
+              act="Undo"
+              :disabled="store.busy"
+              @keep="keep"
+              @act="undo(batch.id)"
             />
+            <template v-else>
+              <ActionButton
+                v-if="batch.status === 'complete' || batch.status === 'undone'"
+                id="batch-remove"
+                :variant="undoable ? 'quiet' : 'default'"
+                removes
+                aria-label="Remove this batch from History"
+                :disabled="store.busy || !!store.batch"
+                @click="asking = 'remove'"
+                >Remove</ActionButton
+              >
+              <ActionButton
+                v-if="undoable && store.batch === 'undo'"
+                aria-label="Stop the undo"
+                :disabled="store.stopping"
+                @click="stopUndo"
+                >Stop</ActionButton
+              >
+              <ActionButton
+                v-if="undoable"
+                id="batch-undo"
+                variant="primary"
+                :aria-label="store.batch === 'undo' ? undefined : 'Undo this batch'"
+                :loading="store.batch === 'undo' && 'count'"
+                :disabled="store.busy"
+                @click="asking = 'undo'"
+              >
+                {{ undoLabel }}
+              </ActionButton>
+            </template>
           </template>
-          <p v-if="!listed.length" class="muted more">
+          <template #more>
+            <p v-if="batch.status !== 'damaged'" class="supporting">
+              {{ plural(batch.count, "change") }}<template v-if="root">
+                in <span class="mono">{{ root }}</span></template
+              >.
+              <template v-if="batch.status === 'undone'">The original names were restored.</template>
+              <template v-else-if="store.stopping">Stopping after the file in hand.</template>
+              <template v-else
+                >Undo stops without changing anything further if a file was edited or its old
+                name is taken.</template
+              >
+            </p>
+            <NoticeBanner v-if="batch.status === 'interrupted'" :tone="stateOf(batch)[0]"
+              ><b v-if="batch.stopped">{{ sentence(within(batch.stopped)) }}</b>
+              Of its changes: {{ tally }}. Undo puts back what was done.</NoticeBanner
+            >
+            <NoticeBanner v-if="batch.status === 'damaged'" tone="bad"
+              >This record could not be read, so the batch cannot be undone from
+              here.</NoticeBanner
+            >
+          </template></ItemHeader></template>
+      <PaneSection v-if="batch.count" kind="rows">
+        <h3 class="sr-only">What changed</h3>
+        <div class="scroll" :tabindex="changes ? -1 : undefined" :aria-busy="!changes">
+          <ChangeRow heading>
+            <template #before>Old name</template>
+            <template #after>New name</template>
+            <span v-if="mixed" class="views" role="group" aria-label="Which changes to list">
+              <ViewTab
+                v-for="[id, label, note] in FILTERS"
+                :key="id"
+                v-tip="note"
+                :pressed="filter === id"
+                :count="id === 'all' ? batch.count : batch.count - (batch.outcomes.done ?? 0)"
+                @click="filter = id"
+                >{{ label }}</ViewTab
+              >
+            </span>
+          </ChangeRow>
+          <template v-if="!changes"><ChangeRow v-for="index in Math.min(batch.count, LOADING)" :key="index" :ends="mixed" /></template>
+          <div v-else-if="listed.length" role="list" :aria-label="plural(listed.length, 'change')">
+            <ChangeRow
+              v-for="(op, index) in visible"
+              :key="index"
+              v-bind="namesOf(op)"
+              :after-tip="op.target"
+              :outcome="mixed ? OUTCOME[op.outcome] : undefined"
+              :reason="reasonOf(op)"
+              :reason-tone="op.outcome === 'failed' ? 'bad' : 'warn'"
+            />
+          </div>
+          <p v-else class="supporting more">
             Every change in this batch went through.
           </p>
-          <div v-else-if="listed.length > visible.length" class="more">
+          <div v-if="listed.length > visible.length" class="more">
             <ActionButton @click="showMore">Show {{ step }} more</ActionButton>
-            <span class="muted"
+            <span class="supporting"
               >{{ visible.length }} of {{ plural(listed.length, "change") }} shown</span
             >
           </div>
         </div>
-      </div>
-      <div class="actions">
-        <div class="row">
-          <span v-if="batch.status === 'undone'" class="muted"
-            >The original names were restored.</span
-          >
-          <template v-else-if="batch.status !== 'damaged'">
-            <ActionButton
-              variant="primary"
-              :loading="store.batch === 'undo'"
-              :disabled="store.busy"
-              @click="undo(batch.id)"
-            >
-              {{ undoLabel }}
-            </ActionButton>
-            <template v-if="store.batch === 'undo'">
-              <ActionButton :disabled="store.stopping" @click="stop">Stop</ActionButton>
-              <span v-if="store.stopping" class="muted">Stopping after the file in hand.</span>
-            </template>
-            <span v-else class="muted"
-              >Stops without changing anything further if a file was edited or its
-              old name is taken.</span
-            >
-          </template>
-        </div>
-        <ActionButton
-          v-if="batch.status === 'complete' || batch.status === 'undone'"
-          variant="quiet"
-          :disabled="store.busy || !!store.batch"
-          @click="remove(batch.id)"
-          >Remove from History</ActionButton
-        >
-      </div>
+      </PaneSection>
     </SplitView>
   </div>
 </template>
 
 <style scoped>
-/* The heading and the filter share a line, the filter against the right edge. */
-.head{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--space-nested);align-items:center}
-.more{display:flex;flex-wrap:wrap;gap:var(--space-nested);align-items:center;padding-top:var(--space-nested)}
-.scroll:focus-visible{outline:2px solid var(--color-accent);outline-offset:-2px}
-/* Removing sits apart on the right, level with Undo, however the words beside Undo wrap. */
-.actions{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--space-nested);align-items:start}
+.views{display:flex;gap:0 var(--space-md)}
+.more{display:flex;flex-wrap:wrap;gap:var(--space-nested);align-items:center;padding:var(--space-nested) var(--space-surface) var(--space-surface)}
+.scroll:focus-visible{outline:2px solid var(--color-focus);outline-offset:-2px}
 </style>

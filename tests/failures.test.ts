@@ -9,7 +9,6 @@ import {
   scanPaths,
   createPlan,
   applyPlan,
-  BatchNotStarted,
   checkRoom,
   history,
   messageOf,
@@ -110,12 +109,10 @@ test("history says what became of each change in a batch that stopped", async (t
     },
     rename: fs.rename,
   };
-  await assert.rejects(applyPlan(lib.plan, lib.journals, io), (error) => {
-    // It stopped part-way, so the queue must not keep these files.
-    assert.ok(!(error instanceof BatchNotStarted));
-    assert.match((error as Error).message, /Stopped after \d+ operations: The disk is full: /);
-    return true;
-  });
+  // It stopped part-way, so it says what it made and why it ended instead of throwing.
+  const ended = await applyPlan(lib.plan, lib.journals, io);
+  assert.match(ended.stopped ?? "", /^The disk is full: /);
+  assert.ok(ended.completed > 0 && ended.completed < lib.plan.operations.length);
   const [batch] = await history(lib.journals);
   const target = lib.plan.operations[second]!.target;
   assert.equal(batch!.status, "interrupted");

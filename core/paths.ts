@@ -12,6 +12,17 @@ export function commonFolder(paths: readonly string[]): string {
 }
 
 /**
+ * A path as its folder with the trailing separator, its name, and the ending that says what kind
+ * of file it is, such as ".mkv" or ".en.srt". Joined, the three are the path again.
+ */
+export function pathParts(path: string): [folder: string, name: string, ending: string] {
+  const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
+  const file = path.slice(at);
+  const ending = /(?:\.[a-z]{2,6}){0,2}\.[a-z0-9]{2,5}$/i.exec(file)?.[0] ?? "";
+  return [path.slice(0, at), file.slice(0, file.length - ending.length), ending];
+}
+
+/**
  * The folder a path is in, without a trailing separator. A name with no folder in it gives an
  * empty string, and a path that already ends in a separator loses its last segment.
  */

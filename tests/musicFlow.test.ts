@@ -280,6 +280,7 @@ test("a search can name the artist, and music and video files never share a grou
   const { session, asked, album } = await setup(t, {
     "Rip/01.flac": flac({ TITLE: "Airbag", TRACKNUMBER: 1 }),
     "Film.2016.mkv": "video",
+    "Other.2015.mkv": "video",
   });
   const group = album();
   assert.equal(group.parsedTitle, "Rip");
@@ -290,6 +291,13 @@ test("a search can name the artist, and music and video files never share a grou
   const film = session.state().groups.find((item) => item.kind !== "music")!;
   assert.equal(film.tracks, undefined);
   await assert.rejects(session.moveFiles([album().files[0]!.id], film.key), /cannot share a group/);
+  // Every group the files come from counts, not only the first.
+  const other = session.state().groups.find((item) => item.kind !== "music" && item.key !== film.key)!;
+  await assert.rejects(
+    session.moveFiles([other.files[0]!.id, album().files[0]!.id], film.key),
+    /cannot share a group/,
+  );
+  assert.equal(session.state().groups.length, 3);
   await assert.rejects(
     session.setEpisode(album().files[0]!.id, { season: 1, episode: 1, episodeEnd: null }),
     /placed by its release/,
@@ -493,12 +501,12 @@ test("a cover that redirects elsewhere or too often is skipped, and the tracks s
   const cases: [typeof fetch, string][] = [
     [
       (async () => new Response(null, { status: 307, headers: { location: "https://evil.example/x.jpg" } })) as typeof fetch,
-      "cover.jpg: The image source sent it elsewhere, and only the Cover Art Archive's own redirects are followed.",
+      "The image source sent it elsewhere, and only the Cover Art Archive's own redirects are followed.",
     ],
     [
       (async () =>
         new Response(null, { status: 302, headers: { location: `https://ia800.us.archive.org/${++hops}` } })) as typeof fetch,
-      "cover.jpg: The image source redirected too many times.",
+      "The image source redirected too many times.",
     ],
   ];
   for (const [images, warning] of cases) {
@@ -512,7 +520,7 @@ test("a cover that redirects elsewhere or too often is skipped, and the tracks s
     );
     session.confirm(album().key);
     const result = await session.apply((await session.preview()).id);
-    assert.deepEqual(result.warnings, [warning]);
+    assert.deepEqual(result.warnings, [{ name: "cover.jpg", reason: warning }]);
     assert.deepEqual(await tree(dir), [
       "Radiohead/OK Computer (1997)/01 - Airbag.flac",
       "Radiohead/OK Computer (1997)/02 - Paranoid Android.flac",
@@ -643,8 +651,8 @@ test("a track given a second name between preview and apply keeps its tags", asy
   assert.equal(preview.counts.tags, 1);
   await fs.link(path.join(dir, "Downloads/Rip/01.flac"), path.join(dir, "seeding.flac"));
   const result = await session.apply(preview.id);
-  assert.equal(result.warnings?.length, 1);
-  assert.match(result.warnings?.[0] ?? "", /hard link/);
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0]?.reason ?? "", /hard link/);
   assert.deepEqual(await fs.readFile(path.join(dir, "seeding.flac")), roomy);
 });
 
@@ -693,8 +701,8 @@ test("tags changed after the preview are left alone and the batch goes on; tags 
   await fs.writeFile(changed, edited);
   await fs.utimes(changed, when, when);
   const result = await session.apply(preview.id);
-  assert.equal(result.warnings?.length, 1);
-  assert.match(result.warnings?.[0] ?? "", /changed since the preview/);
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0]?.reason ?? "", /changed since the preview/);
   const first = path.join(dir, ALBUM_DIR, "01 - Airbag.flac");
   const second = path.join(dir, ALBUM_DIR, "02 - Paranoid Android.flac");
   assert.deepEqual(await fs.readFile(first), edited);

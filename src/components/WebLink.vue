@@ -4,6 +4,6 @@
 </template>
 
 <style scoped>
-.link{background:none;border:0;padding:var(--space-xs) 0;min-height:var(--size-control-sm);color:var(--color-accent);font:var(--font-body-sm);font-weight:500;text-decoration:underline;text-underline-offset:3px}
+.link{background:none;border:0;padding:var(--space-xs) 0;min-height:var(--size-control-sm);color:var(--color-text-link);font:var(--font-detail);text-decoration:underline;text-underline-offset:3px;text-align:start;overflow-wrap:anywhere}
 .link:hover{text-decoration-thickness:2px}
 </style>

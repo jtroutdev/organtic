@@ -1,5 +1,6 @@
 import { groupFiles, rankCandidates } from "./group.ts";
 import { assignTracks, groupAlbums, rankReleases, trackNumberErrors } from "./music.ts";
+import type { BatchResult } from "./batch.ts";
 import type { Release, ReleaseCandidate, TrackFile } from "./music.ts";
 import { coverArtOf } from "./musicbrainz.ts";
 import { nameOf } from "./naming.ts";
@@ -38,18 +39,15 @@ import type {
 /** The filesystem half of the engine, injected so the queue logic runs anywhere. */
 export interface Planner {
   createPlan(selections: Selection[], options: PlanOptions): Promise<Plan>;
-  /** Stops between operations when `signal` is aborted; reports each operation finished. */
+  /**
+   * Stops between operations when `signal` is aborted; reports each operation finished. Throws
+   * only when nothing was changed.
+   */
   applyPlan(
     plan: Plan,
     signal?: AbortSignal,
     onProgress?: (done: number, total: number) => void,
-  ): Promise<{
-    id: string;
-    completed: number;
-    warnings?: string[];
-    /** Imported folders that now have a new name. */
-    renamed?: { from: string; to: string }[];
-  }>;
+  ): Promise<BatchResult>;
 }
 
 interface Group {
@@ -326,12 +324,12 @@ export class Session {
           : `${season === null ? "" : `S${two(season)}`}E${two(episode)}${end ? `-E${two(end)}` : ""}`;
       label =
         parsed.episode === null && parsed.airDate
-          ? `${parsed.airDate}${code ? ` → ${code}` : ""}`
+          ? `${parsed.airDate}${code ? ` as ${code}` : ""}`
           : parsed.episode === null && parsed.episodeTitle && code
-          ? `“${parsed.episodeTitle}” → ${code}`
+          ? `“${parsed.episodeTitle}” as ${code}`
           : episode === null
           ? "no number"
-          : `${parsed.season === null && media ? `#${parsed.episode} → ` : ""}${season === null ? "" : `S${two(season)}`}E${two(episode)}${end ? `-E${two(end)}` : ""}`;
+          : `${parsed.season === null && media ? `#${parsed.episode} as ` : ""}${season === null ? "" : `S${two(season)}`}E${two(episode)}${end ? `-E${two(end)}` : ""}`;
     }
     if (media) {
       try {
@@ -434,8 +432,8 @@ export class Session {
 
   /**
    * Resolves once every change made so far has gone out in an update, at once when none is
-   * waiting. A correction made in the window resolves after this, so by the time the window
-   * hears its call has returned it has already applied the result.
+   * waiting. A correction or a choice made in the window resolves after this, so by the time
+   * the window hears its call has returned it has already applied the result.
    */
   private sent(): Promise<void> {
     if (!this.flushPending) return Promise.resolve();
@@ -491,11 +489,16 @@ export class Session {
 
   // ---- Adding and removing ----
 
+  /** Those of the files that the queue does not hold yet. */
+  fresh(files: MediaFile[]): MediaFile[] {
+    const known = new Set([...this.files.values()].map((file) => file.path));
+    return files.filter((file) => !known.has(file.path));
+  }
+
   /** Adds scanned files and looks up matches for the groups they form or join. */
   async addFiles(scan: ScanResult): Promise<void> {
     this.unread = scan.unread;
-    const known = new Set([...this.files.values()].map((file) => file.path));
-    const fresh = scan.files.filter((file) => !known.has(file.path));
+    const fresh = this.fresh(scan.files);
     for (const file of fresh) {
       if (!this.settings.skipExtras) file.parsed.skip = null;
       this.files.set(file.id, file);
@@ -718,7 +721,8 @@ export class Session {
       this.groups.set(target.key, target);
     } else target = this.group(targetKey);
     // Tracks and videos are matched by different sources, so they never share a group.
-    if (target.kind === "music" ? first.kind !== "music" : first.kind === "music")
+    const music = target.kind === "music";
+    if ([...sources].some((from) => (from.kind === "music") !== music))
       throw new Error("Music and video files cannot share a group.");
 
     for (const from of sources) {
@@ -1275,6 +1279,7 @@ export class Session {
     }
     group.chosen = index;
     await this.resolve(group, "confirmed");
+    await this.sent();
   }
 
   confirm(key: string) {
@@ -1517,12 +1522,11 @@ export class Session {
     let renamed: { from: string; to: string }[] = [];
     let started = true;
     try {
+      // A batch that ends early returns as well, with why it stopped.
       const result = await this.planner.applyPlan(pending.plan, signal, onProgress);
-      renamed = result.renamed ?? [];
+      renamed = result.renamed;
       return result;
     } catch (error) {
-      const partial = (error as { renamed?: unknown } | null)?.renamed;
-      if (Array.isArray(partial)) renamed = partial;
       started = (error as { started?: unknown } | null)?.started !== false;
       throw error;
     } finally {

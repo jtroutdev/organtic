@@ -1,6 +1,7 @@
 import test from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { STOPPED } from "../core/batch.ts";
 import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import os from "node:os";
@@ -113,7 +114,7 @@ test("groups a folder, suggests confident matches and flags the rest", async (t)
   // The filename's title differs from the provider's, so it is offered but not trusted.
   const frieren = group("Sousou no Frieren");
   assert.equal(frieren.status, "review");
-  assert.equal(frieren.files[0]!.label, "#2 → S01E02");
+  assert.equal(frieren.files[0]!.label, "#2 as S01E02");
   assert.match(frieren.reason, /closest result.*counted from the start/);
 
   // Two films with the same exact title and no year: nothing is pre-selected.
@@ -146,7 +147,7 @@ test("confirming, previewing and applying renames files and keeps the rest of th
   assert.deepEqual(
     arrival.items.map((item) => [item.from, item.to.split("/").at(-1), item.problem, item.note]),
     [
-      ["Arrival.2016.1080p.mkv", "Arrival (2016) - 1080p.mkv", null, 'named as another version of "Arrival.2016.2160p.mkv"'],
+      ["Arrival.2016.1080p.mkv", "Arrival (2016) - 1080p.mkv", null, 'Named as another version of "Arrival.2016.2160p.mkv".'],
       ["Arrival.2016.2160p.mkv", "Arrival (2016).mkv", null, null],
     ],
   );
@@ -201,6 +202,20 @@ test("each change in a preview names its place in the batch, so its progress say
     for (const { step, at } of changes) assert.equal(existsSync(at), step! < done, at);
   });
   assert.deepEqual(reports, Array.from({ length: preview.counts.operations + 1 }, (_, done) => done));
+});
+
+test("a batch stopped part-way returns why, and its files leave the queue", async (t) => {
+  const { session } = await setup(t, ["Severance.S01E01.mkv", "Arrival.2016.mkv"]);
+  session.confirmSuggested();
+  const preview = await session.preview();
+  const controller = new AbortController();
+  const result = await session.apply(preview.id, controller.signal, (done) => {
+    if (done === 1) controller.abort();
+  });
+  assert.equal(result.stopped, STOPPED);
+  assert.equal(result.completed, 1);
+  // Some may have moved, so none of their paths can be trusted.
+  assert.deepEqual(session.state().groups, []);
 });
 
 test("a batch stopped by its checks keeps the queue, and a fresh preview applies", async (t) => {
@@ -413,7 +428,7 @@ test("a wrongly read season or episode can be corrected per file", async (t) => 
   assert.deepEqual(
     group("Severance").files.map((file) => [file.label, file.issue, file.target?.split(" - ").slice(1).join(" - ")]),
     [
-      ["#1 → S01E01", null, "S01E01 - Part 1.mkv"],
+      ["#1 as S01E01", null, "S01E01 - Part 1.mkv"],
       ["S01E02-E03", null, "S01E02-E03 - Part 2 & Part 3.mkv"],
     ],
   );
@@ -642,7 +657,7 @@ test("files named by air date are matched to their episode and can be overridden
   assert.deepEqual(
     group().files.map((file) => [file.label, file.target ?? file.issue]),
     [
-      ["2024-03-15 → S29E66", "Daily - 2024-03-15 - S29E66 - Friday's Guest.mkv"],
+      ["2024-03-15 as S29E66", "Daily - 2024-03-15 - S29E66 - Friday's Guest.mkv"],
       ["2024-03-20", "No episode of this show is listed as airing on 2024-03-20."],
     ],
   );
@@ -698,7 +713,7 @@ test("a fansub release is found under its English title, with Kitsu's own entry 
   assert.equal(group().status, "suggested");
   assert.equal(group().candidates[0]!.title, "Frieren: Beyond Journey's End");
   assert.match(group().reason, /Found under its other title “Frieren: Beyond Journey's End”, which Kitsu lists for “Sousou no Frieren”/);
-  assert.deepEqual(group().files.map((file) => file.label), ["#2 → S01E02", "S01E03"]);
+  assert.deepEqual(group().files.map((file) => file.label), ["#2 as S01E02", "S01E03"]);
   assert.deepEqual(asked, ["Sousou no Frieren", "Frieren: Beyond Journey's End"]);
 
   // Both sources list it, which is one match and not two to choose between; TMDB leads.
@@ -808,7 +823,7 @@ test("files with no usable number are matched by the episode name in the filenam
       ["S01E01", null],
       ["S01E03", null],
       ["no number", "No episode of this show is named like “unknown”."],
-      ["“part 2” → S01E02", null],
+      ["“part 2” as S01E02", null],
     ],
   );
   assert.match(found.reason, /1 file was matched by episode name, having no number\./);
@@ -905,6 +920,9 @@ test("correcting numbers and leaving a file out return once the window has the r
   assert.equal(shown().excluded, true);
   await session.exclude(shown().id, false);
   assert.equal(shown().excluded, false);
+  // The same for a match: the window moves focus to its card once the choice is in effect.
+  await session.choose(window.groups[0]!.key, 0);
+  assert.equal(window.groups[0]!.status, "confirmed");
   assert.deepEqual(window, session.state());
 });
 

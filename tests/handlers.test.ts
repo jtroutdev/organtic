@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { MessageBoxOptions, OpenDialogOptions } from "electron";
+import type { OpenDialogOptions } from "electron";
+import { STOPPED } from "../core/batch.ts";
 import { Providers } from "../core/providers.ts";
 import { Session } from "../core/session.ts";
 import { createPlan, applyPlan } from "../core/files.ts";
@@ -49,8 +50,7 @@ async function setup(
     },
   };
   let open: AppWindow | undefined = window;
-  const answers = { messageBox: 1, openDialog: { canceled: true, filePaths: [] as string[] } };
-  const boxes: MessageBoxOptions[] = [];
+  const answers = { openDialog: { canceled: true, filePaths: [] as string[] } };
   const pickers: OpenDialogOptions[] = [];
   const opened: string[] = [];
   const shown: string[] = [];
@@ -79,7 +79,6 @@ async function setup(
   const control = await registerHandlers({
     ipc,
     dialogs: {
-      showMessageBox: async (box) => (boxes.push(box), { response: answers.messageBox, checkboxChecked: false }),
       showOpenDialog: async (picker) => (pickers.push(picker), answers.openDialog),
     },
     shell: {
@@ -119,7 +118,6 @@ async function setup(
     zooms,
     control,
     answers,
-    boxes,
     pickers,
     opened,
     shown,
@@ -196,6 +194,49 @@ test("dropped paths must be a short list of absolute paths", async (t) => {
   await fs.writeFile(path.join(userData, "Some Album", "01 - Intro.flac"), "");
   await call("addPaths", [path.join(userData, "Some Album")]);
   assert.deepEqual(session.state().groups.map((group) => group.kind).sort(), ["movie", "music"]);
+});
+
+test("the window hears how reading goes: its start, what came of it, and an end when it fails", async (t) => {
+  const { call, userData, answers, sent } = await setup(t);
+  const heard = () => sent.splice(0).filter(([channel]) => channel === "media:reading").map(([, reading]) => reading);
+  const media = path.join(userData, "media");
+  await fs.mkdir(path.join(media, "none"), { recursive: true });
+  for (const name of ["Arrival.2016.mkv", "Dune.2021.mkv"]) await fs.writeFile(path.join(media, name), "");
+  // A picker closed without a choice reads nothing, and an open one is not reading yet.
+  await call("addFolder");
+  assert.deepEqual(heard(), []);
+  answers.openDialog = { canceled: false, filePaths: [media] };
+  await call("addFolder");
+  assert.deepEqual(heard(), [{ files: 0 }, { files: 2, added: 2, unread: 0 }]);
+  // The same folder again, and one with nothing in it.
+  await call("addPaths", [media]);
+  assert.deepEqual(heard(), [{ files: 0 }, { files: 2, added: 0, unread: 0 }]);
+  await call("addPaths", [path.join(media, "none"), path.join(media, "gone")]);
+  assert.deepEqual(heard(), [{ files: 0 }, { files: 0, added: 0, unread: 1 }]);
+});
+
+test("Stop ends reading at once, with nothing added, and does not reach for a batch", async (t) => {
+  const { call, userData, sent, session, guard, logged } = await setup(t);
+  const media = path.join(userData, "media");
+  await fs.mkdir(media);
+  for (let index = 0; index < 300; index++) await fs.writeFile(path.join(media, `Film.${index}.2001.mkv`), "");
+  let stops = 0;
+  guard.stop = () => {
+    stops++;
+  };
+  const adding = call("addPaths", [media]);
+  await call("stop");
+  await adding;
+  assert.equal(session.state().groups.length, 0);
+  assert.equal(stops, 0);
+  assert.equal(sent.filter(([channel]) => channel === "media:reading").at(-1)![1], null);
+  // Asking for a stop is no failure, and with nothing being read Stop is the batch's again.
+  assert.equal(await logged(), "");
+  await call("stop");
+  assert.equal(stops, 1);
+  // Nothing is left behind that would keep the files out later.
+  await call("addPaths", [media]);
+  assert.equal(session.state().groups.flatMap((group) => group.files).length, 300);
 });
 
 test("load says a settings notice once, and the version", async (t) => {
@@ -287,10 +328,10 @@ test("a picked folder is added and remembered for the next picker", async (t) =>
   assert.ok(pickers.at(-1)!.filters?.[0]?.extensions.includes("flac"));
 });
 
-test("apply needs the preview it was shown and asks nothing more, and removing a batch asks first", async (t) => {
-  const { call, answers, boxes, exists, session } = await setup(t);
+test("apply needs the preview it was shown, and removing or undoing needs a batch that exists", async (t) => {
+  const { call, exists, session } = await setup(t);
   await assert.rejects(call("apply", "no-such-preview"), /Open Preview again/);
-  // Preview is the confirmation: with the plan it showed, apply starts without a dialog.
+  // Preview is the confirmation, so apply starts with the plan it showed.
   const applied: string[] = [];
   t.mock.method(session, "pending", (id: string) =>
     id === "shown" ? ({ operations: [] } as unknown as ReturnType<Session["pending"]>) : null,
@@ -298,19 +339,29 @@ test("apply needs the preview it was shown and asks nothing more, and removing a
   t.mock.method(session, "apply", async (id: string) => (applied.push(id), { completed: 0 }));
   assert.deepEqual(await call("apply", "shown"), { completed: 0 });
   assert.deepEqual(applied, ["shown"]);
-  assert.equal(boxes.length, 0);
-  answers.messageBox = 0;
-  assert.deepEqual(await call("removeBatch", "anything"), { canceled: true });
-  assert.equal(boxes.at(-1)!.buttons!.at(-1), "Remove from History");
+  // History asks on the page before it sends either; an ID that names no batch is refused here.
+  await assert.rejects(call("removeBatch", "anything"), /Invalid batch/);
+  await assert.rejects(call("undo", "anything"), /Invalid batch/);
   assert.equal(await exists("history"), false);
 });
 
+test("a batch that something cut short is logged, and one the person stopped is not", async (t) => {
+  const { call, session, logged } = await setup(t);
+  t.mock.method(session, "pending", () => ({ operations: [] }) as unknown as ReturnType<Session["pending"]>);
+  let stopped = STOPPED;
+  t.mock.method(session, "apply", async (id: string) => ({ id, completed: 1, warnings: [], renamed: [], stopped }));
+  assert.equal(((await call("apply", "shown")) as { stopped: string }).stopped, STOPPED);
+  assert.doesNotMatch(await logged(), /You stopped/);
+  stopped = "The disk is full: /m/a.nfo";
+  await call("apply", "shown");
+  assert.match(await logged(), /The disk is full/);
+});
+
 test("a batch cannot be removed from History while another is running", async (t) => {
-  const { call, guard, boxes } = await setup(t);
+  const { call, guard } = await setup(t);
   let finish = () => {};
   const running = guard.run("apply", () => new Promise<void>((resolve) => (finish = resolve)));
   await assert.rejects(call("removeBatch", "anything"), /A batch is running/);
-  assert.equal(boxes.length, 0);
   finish();
   await running;
 });
@@ -392,11 +443,14 @@ test("the saved queue is offered on load, restored once, and its files and folde
     ],
     skipped: [],
   };
-  const { call, session } = await setup(t, { offered });
+  const { call, session, sent } = await setup(t, { offered });
   const loaded = (await call("load")) as { saved: unknown };
   assert.deepEqual(loaded.saved, { savedAt: offered.savedAt, groups: 1, files: 3, confirmed: 0 });
 
   const report = await call("restoreQueue");
+  // It counts towards the files that were saved, and ends whether or not they were all found.
+  const heard = sent.filter(([channel]) => channel === "media:reading").map(([, reading]) => reading);
+  assert.deepEqual([heard[0], heard.at(-1)], [{ files: 0, total: 3 }, null]);
   assert.deepEqual(report, {
     groups: 1,
     files: 2,

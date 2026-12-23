@@ -305,6 +305,19 @@ export type JournalEvent =
   | { type: "failed"; message: string; started?: number };
 
 /** How far the running batch, or the running undo, has got. */
+/**
+ * Files being read into the queue: how many videos and tracks were found so far, of how many for
+ * a restored queue.
+ */
+export interface Reading {
+  files: number;
+  total?: number;
+  /** In the last report of an import: how many of them the queue did not hold already. */
+  added?: number;
+  /** With `added`: how many items could not be read, which Matching lists. */
+  unread?: number;
+}
+
 export interface BatchProgress {
   kind: "apply" | "undo";
   /** Operations finished, of `total`. */
@@ -368,7 +381,7 @@ export interface QueueFile {
   source: string;
   /** Where the file is on disk. */
   path: string;
-  /** "S01E02-E03", "#12 → S01E12" for absolute numbers, "film", or a track's "03" or "2-03". */
+  /** "S01E02-E03", "#12 as S01E12" for absolute numbers, "film", or a track's "03" or "2-03". */
   label: string;
   /** New path relative to the destination, when one can be worked out. */
   target: string | null;

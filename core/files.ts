@@ -5,6 +5,8 @@ import type { Stats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { STOPPED, STOPPED_BEFORE, UNDO_STOPPED } from "./batch.ts";
+import type { BatchResult, Unmade } from "./batch.ts";
 import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from "./media.ts";
 import { musicParsed, trackHints } from "./music.ts";
 import { parseMediaPath } from "./parse.ts";
@@ -193,11 +195,17 @@ async function mediaFile(canonical: string, root: string, size: number): Promise
   return { ...base, track, parsed: musicParsed(track) };
 }
 
+export type ScanOptions = {
+  /** Told how many files were found, each time there is another. */
+  onFound?: (files: number) => void;
+  /** Ends the scan with the signal's reason at the next file or folder. */
+  signal?: AbortSignal;
+};
 /**
  * Finds the video files under the given paths. With `audio`, audio files are taken too and
  * read for their tags.
  */
-export async function scanPaths(paths: string[], options: { audio?: boolean } = {}): Promise<ScanResult> {
+export async function scanPaths(paths: string[], options: ScanOptions & { audio?: boolean } = {}): Promise<ScanResult> {
   const wanted = (file: string) =>
     VIDEO_EXTENSIONS.includes(extensionOf(file)) || (options.audio === true && isAudio(file));
   const files: MediaFile[] = [],
@@ -219,6 +227,7 @@ export async function scanPaths(paths: string[], options: { audio?: boolean } = 
    * for every file in it.
    */
   async function visit(input: string, root: string, canonicalParent?: string) {
+    options.signal?.throwIfAborted();
     const absolute = path.resolve(input);
     if (visited.has(absolute)) return;
     visited.add(absolute);
@@ -256,7 +265,9 @@ export async function scanPaths(paths: string[], options: { audio?: boolean } = 
       if (found.has(canonical)) return;
       found.add(canonical);
       const file = await reading(absolute, () => mediaFile(canonical, root, stat.size));
-      if (file) files.push(file);
+      if (!file) return;
+      files.push(file);
+      options.onFound?.(files.length);
     }
   }
   for (const input of paths) {
@@ -278,7 +289,10 @@ export async function scanPaths(paths: string[], options: { audio?: boolean } = 
  * video, its folder's canonical path) and must still lie inside its folder, which must exist.
  * What is not found, or fails a check, is listed in `unread` under the path as saved.
  */
-export async function scanSaved(entries: { path: string; root: string }[]): Promise<ScanResult> {
+export async function scanSaved(
+  entries: { path: string; root: string }[],
+  { onFound }: Pick<ScanOptions, "onFound"> = {},
+): Promise<ScanResult> {
   if (entries.length > 20000)
     throw new Error("Import is limited to 20,000 entries. Choose a smaller folder.");
   const files: MediaFile[] = [],
@@ -325,6 +339,7 @@ export async function scanSaved(entries: { path: string; root: string }[]): Prom
       if (seen.has(canonical)) continue;
       seen.add(canonical);
       files.push(await mediaFile(canonical, root, stat.size));
+      onFound?.(files.length);
     } catch (error) {
       miss(PLAIN[codeOf(error)] ?? messageOf(error));
     }
@@ -661,12 +676,11 @@ export class BatchNotStarted extends Error {
  */
 export const JOURNAL_VERSION = 2;
 
-/** What a batch or an undo reports when it was asked to stop between operations. */
-export const STOPPED = "You stopped the batch.";
-
 /**
  * Applies a plan. When `signal` is aborted, the operation in hand finishes and the batch
- * stops before the next one, journalled as stopped like any other failure.
+ * stops before the next one, journalled as stopped like any other failure. It throws only
+ * `BatchNotStarted`: once the first change has begun, a batch that ends early returns what
+ * it made and why it stopped, since both are the person's to know.
  */
 export async function applyPlan(
   plan: Plan,
@@ -674,14 +688,16 @@ export async function applyPlan(
   io: FileOps = fs,
   signal?: AbortSignal,
   onProgress?: Progress,
-) {
+): Promise<BatchResult> {
   if (signal?.aborted)
-    throw new BatchNotStarted(`${STOPPED} Nothing was changed.`);
+    throw new BatchNotStarted(STOPPED_BEFORE);
   try {
     await checkPlan(plan, journalDir);
   } catch (error) {
     throw new BatchNotStarted(messageOf(error), { cause: error });
   }
+  // The checks can take a while on a network share, and Stop may have been pressed meanwhile.
+  if (signal?.aborted) throw new BatchNotStarted(STOPPED_BEFORE);
   const journal = path.join(journalDir, `${plan.id}.jsonl`);
   let created = false;
   let writer: JournalWriter | undefined;
@@ -740,7 +756,7 @@ async function runPlan(
   let completed = 0;
   // The last operation begun; any announced after it never started.
   let begun = -1;
-  const warnings: string[] = [];
+  const warnings: Unmade[] = [];
   const renamed: { from: string; to: string }[] = [];
   // Each file this batch moved, by its new name, with its link counts for the tag write after.
   const moves = new Map<string, Links>();
@@ -837,9 +853,10 @@ async function runPlan(
           unsynced.push(handle);
         }
         if (skipped !== undefined) {
-          warnings.push(
-            `${path.basename(op.type === "rename" ? op.source : op.target)}: ${skipped}`,
-          );
+          warnings.push({
+            name: path.basename(op.type === "rename" ? op.source : op.target),
+            reason: skipped,
+          });
           await journal.write({ type: "skipped", index, message: skipped });
         } else {
           completed++;
@@ -860,12 +877,7 @@ async function runPlan(
       .write({ type: "failed", message: messageOf(error), started: begun })
       .then(() => journal.flush())
       .catch(() => {});
-    throw Object.assign(
-      new Error(
-        `Stopped after ${completed} operations: ${messageOf(error)} Open History to review or undo this batch.`,
-      ),
-      { renamed },
-    );
+    return { id: plan.id, completed, warnings, renamed, stopped: messageOf(error) };
   } finally {
     await journal.close().catch(() => {});
   }
@@ -1177,7 +1189,7 @@ export async function undoBatch(
       if (signal?.aborted)
         throw Object.assign(
           new Error(
-            "You stopped the undo part-way. Undo the batch again from History to put back the rest.",
+            UNDO_STOPPED,
           ),
           { renamed },
         );

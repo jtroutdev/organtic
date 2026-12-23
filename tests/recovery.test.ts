@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { scanPaths, createPlan, applyPlan, undoBatch, history, BatchNotStarted, STOPPED, JOURNAL_VERSION } from "../core/files.ts";
+import { STOPPED, STOPPED_BEFORE } from "../core/batch.ts";
+import { scanPaths, createPlan, applyPlan, undoBatch, history, BatchNotStarted, JOURNAL_VERSION } from "../core/files.ts";
 import type { FileOps } from "../core/files.ts";
 import type { Media, Plan } from "../core/types.ts";
 
@@ -111,11 +112,9 @@ for (const links of [true, false]) {
     for (let call = 0; call < count; call++) {
       const lib = await library(t);
       const before = await snapshot(lib.dir);
-      await assert.rejects(
-        applyPlan(lib.plan, lib.journals, failingOn(call, links)),
-        /Stopped after \d+ operations: The disk reported a read or write error/,
-        `move ${call}`,
-      );
+      const ended = await applyPlan(lib.plan, lib.journals, failingOn(call, links));
+      assert.match(ended.stopped ?? "", /^The disk reported a read or write error/, `move ${call}`);
+      assert.ok(ended.completed < lib.plan.operations.length, `move ${call}`);
       assert.equal(await statusOf(lib.journals), "interrupted", `move ${call}`);
       assert.notDeepEqual(await snapshot(lib.dir), before, `move ${call} left nothing to undo`);
       await undoBatch(lib.plan.id, lib.journals, links ? fs : linkless);
@@ -162,11 +161,8 @@ test("a batch stopped during any move finishes that move, records the stop and i
     const lib = await library(t);
     const before = await snapshot(lib.dir);
     const controller = new AbortController();
-    await assert.rejects(
-      applyPlan(lib.plan, lib.journals, stoppingOn(call, controller), controller.signal),
-      (error: Error) => !(error instanceof BatchNotStarted) && /^Stopped after \d+ operations: You stopped the batch\./.test(error.message),
-      `move ${call}`,
-    );
+    const ended = await applyPlan(lib.plan, lib.journals, stoppingOn(call, controller), controller.signal);
+    assert.equal(ended.stopped, STOPPED, `move ${call}`);
     const lines = await linesOf(lib.journal);
     // The stop names the last operation begun, so those announced after it read as not started.
     const stop = JSON.parse(lines.at(-1)!);
@@ -177,6 +173,7 @@ test("a batch stopped during any move finishes that move, records the stop and i
     const [summary] = await history(lib.journals);
     assert.equal(summary?.status, "interrupted", `move ${call}`);
     assert.equal(summary?.stopped, STOPPED, `move ${call}`);
+    assert.equal(summary?.outcomes.done, ended.completed, `move ${call}`);
     assert.ok(summary?.outcomes.pending, `move ${call} left nothing unstarted`);
     assert.ok(!summary?.outcomes.failed, `move ${call}`);
     await undoBatch(lib.plan.id, lib.journals);
@@ -194,6 +191,18 @@ test("a batch asked to stop before it begins changes nothing and leaves no recor
     applyPlan(lib.plan, lib.journals, fs, controller.signal),
     (error: Error) => error instanceof BatchNotStarted && /You stopped the batch\. Nothing was changed\./.test(error.message),
   );
+  assert.deepEqual(await snapshot(lib.dir), before);
+  await assert.rejects(fs.access(lib.journal));
+});
+
+test("a batch stopped while its files are checked changes nothing and leaves no record", async (t) => {
+  const lib = await library(t);
+  const before = await snapshot(lib.dir);
+  const controller = new AbortController();
+  // The checks have begun by the time the call returns its promise, and none is done.
+  const applying = applyPlan(lib.plan, lib.journals, fs, controller.signal);
+  controller.abort();
+  await assert.rejects(applying, (error: Error) => error instanceof BatchNotStarted && error.message === STOPPED_BEFORE);
   assert.deepEqual(await snapshot(lib.dir), before);
   await assert.rejects(fs.access(lib.journal));
 });
@@ -428,11 +437,8 @@ test("a long batch stopped at or around the end of a run shows the rest as not s
     const before = await snapshot(lib.dir);
     const controller = new AbortController();
     // The NFO files are written after the last move, so even that stop leaves work undone.
-    await assert.rejects(
-      applyPlan(lib.plan, lib.journals, stoppingOn(call, controller), controller.signal),
-      /You stopped the batch\./,
-      `move ${call}`,
-    );
+    const ended = await applyPlan(lib.plan, lib.journals, stoppingOn(call, controller), controller.signal);
+    assert.equal(ended.stopped, STOPPED, `move ${call}`);
     const [summary] = await history(lib.journals);
     assert.ok(!summary?.outcomes.failed, `move ${call}`);
     assert.ok(summary?.outcomes.pending, `move ${call}`);

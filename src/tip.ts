@@ -16,14 +16,19 @@ interface Tip {
 
 // Long enough that passing over a control on the way elsewhere shows nothing.
 const HOVER_DELAY = 500;
+// Less room than this beside a menu, and a note there would be a column of single words.
+const ASIDE_LEAST = 160;
 const tips = new WeakMap<HTMLElement, Tip>();
 let box: HTMLElement | undefined;
 let owner: HTMLElement | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 const isClipped = (element: HTMLElement) =>
-  [element, ...element.querySelectorAll<HTMLElement>("*")].some(
-    (node) => node.scrollWidth > node.clientWidth,
+  [element, ...element.querySelectorAll<HTMLElement>(":not(.sr-only,.sr-only *)")].some(
+    (node) =>
+      node.scrollWidth > node.clientWidth ||
+      // Text held to a number of lines is cut at the bottom, not at the side.
+      (node.scrollHeight > node.clientHeight && getComputedStyle(node).webkitLineClamp !== "none"),
   );
 
 function hide() {
@@ -51,20 +56,26 @@ function show(element: HTMLElement) {
   // Inside the dialog when there is one, so it is not made inert along with the page.
   (element.closest("dialog") ?? document.body).append(box);
   box.textContent = tip.text;
+  // On a row of an open menu it goes beside the menu, so the rows under it stay in view.
+  const menu = element.closest("[popover]")?.getBoundingClientRect();
+  box.style.maxWidth = "";
   box.showPopover();
   owner = element;
   tip.described = element.getAttribute("aria-describedby");
-  element.setAttribute("aria-describedby", "tip");
+  element.setAttribute("aria-describedby", tip.described ? `${tip.described} tip` : "tip");
 
   // Under the control, or above it when there is no room; never off the window's edge.
   const gap = parseFloat(getComputedStyle(box).getPropertyValue("--space-xs")) || 0;
   const at = element.getBoundingClientRect();
+  const room = (menu?.left ?? 0) - 2 * gap;
+  const aside = room >= ASIDE_LEAST;
+  if (aside && box.offsetWidth > room) box.style.maxWidth = `${room}px`;
   const size = box.getBoundingClientRect();
   const below = at.bottom + gap;
   const top = below + size.height + gap > innerHeight ? at.top - size.height - gap : below;
   const left = Math.min(Math.max(at.left, gap), innerWidth - size.width - gap);
-  box.style.top = `${Math.max(top, gap)}px`;
-  box.style.left = `${Math.max(left, gap)}px`;
+  box.style.top = `${Math.max(aside ? Math.min(at.top, innerHeight - size.height - gap) : top, gap)}px`;
+  box.style.left = `${aside ? menu!.left - size.width - gap : Math.max(left, gap)}px`;
 }
 
 /** The element the event is on or inside that has a tip, if there is one. */

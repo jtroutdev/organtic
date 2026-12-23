@@ -94,7 +94,7 @@ test("a batch that fails still lets the chosen exit happen", async () => {
   const running = guard.run("apply", () => new Promise((_, reject) => (fail = reject)));
   guard.request("close");
   await answer("stop");
-  fail(new Error("Stopped after 2 operations: You stopped the batch."));
+  fail(new Error("You stopped the batch."));
   await assert.rejects(running, /You stopped the batch/);
   await settle();
   assert.deepEqual(exits, ["close"]);

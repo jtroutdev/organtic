@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { commonFolder, isBelow, isInside, parentOf, relativeTo, separatorOf } from "../core/paths.ts";
+import { commonFolder, isBelow, isInside, parentOf, pathParts, relativeTo, separatorOf } from "../core/paths.ts";
 
 test("the common folder is the deepest one every path lies in", () => {
   assert.equal(
@@ -76,4 +76,14 @@ test("the folder a path is in, and the separator it is written with", () => {
     ["C:\\media\\a.mkv", "/media/a.mkv", "a.mkv", "/media\\odd/a.mkv"].map(separatorOf),
     ["\\", "/", "/", "\\"],
   );
+});
+
+test("a path splits into its folder, its name and the ending that says what it is", () => {
+  assert.deepEqual(pathParts("Show/Season 01/Show - S01E01.mkv"), ["Show/Season 01/", "Show - S01E01", ".mkv"]);
+  assert.deepEqual(pathParts("C:\\Media\\a.mp4"), ["C:\\Media\\", "a", ".mp4"]);
+  assert.deepEqual(pathParts("Film (1972).en.srt"), ["", "Film (1972)", ".en.srt"]);
+  assert.deepEqual(pathParts("Film.en.forced.srt"), ["", "Film", ".en.forced.srt"]);
+  assert.deepEqual(pathParts("README"), ["", "README", ""]);
+  for (const path of ["/m/Dr. Who.S01E01.mkv", "Season 01/", ".nfo", "", "a.b.c.d.e"])
+    assert.equal(pathParts(path).join(""), path, "nothing is lost");
 });

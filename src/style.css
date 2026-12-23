@@ -6,56 +6,120 @@
    The window never scrolls. Grid rows pin everything in place and only lists (.scroll) scroll;
    the selected item's pane scrolls as a whole only when it is too short for its lists.
 
-   Tokens follow DESIGN.md: one name per role, prefixed by kind. Dark is the design and the
-   default; light overrides the same colour variables. Every colour is oklch and every neutral
-   sits on hue 290. A rule below uses a token, never a raw colour, size or duration. */
+   Tokens follow DESIGN.md and come in two tiers. A scale holds raw oklch values, each step named
+   by its lightness. A role says what a colour is for and points at a step. Rules use roles only,
+   never a step. Dark is the design and the default; light points the same roles at other steps. */
 :root{
   color-scheme:dark;
 
-  --color-background:oklch(16.4% 0.027 290);
-  --color-surface:oklch(19.8% 0.034 290);
-  --color-surface-raised:oklch(22.8% 0.04 290);
-  --color-on-surface:oklch(93.9% 0.016 290);
-  --color-on-surface-muted:oklch(69.7% 0.045 290);
-  --color-outline:oklch(53% 0.059 290);
-  --color-outline-subtle:oklch(30.3% 0.052 290);
-  --color-primary:oklch(56.3% 0.246 280);
-  --color-primary-hover:oklch(57.7% 0.238 281);
-  --color-primary-pressed:oklch(53.1% 0.264 277);
-  --color-on-primary:oklch(100% 0 0);
-  --color-accent:oklch(72.9% 0.149 288);
-  --color-accent-soft:oklch(27.6% 0.102 284);
-  /* State layers: laid over whatever a control sits on, never fills of their own. */
-  --color-hover:oklch(93.9% 0.016 290 / .06);
-  --color-pressed:oklch(93.9% 0.016 290 / .12);
-  --color-success:oklch(79.4% 0.114 164);
-  --color-success-soft:oklch(29.7% 0.044 166);
-  --color-warning:oklch(80.5% 0.127 74);
-  --color-warning-soft:oklch(29.4% 0.045 77);
-  --color-error:oklch(73.5% 0.147 16);
-  --color-error-soft:oklch(27.9% 0.062 13);
-  --color-scrim:oklch(14.5% 0.024 290 / .55);
-  --color-shadow:oklch(14.5% 0.024 290 / .35);
-  /* A tally takes its status colour's hue at these lightnesses and shares of its chroma. */
-  --tally-shade:32% calc(c * .4);
-  --tally-number:88% calc(c * .55);
+  /* Scales. The only raw colours in the app. */
+  --neutral-12:oklch(12% 0.010 290);
+  --neutral-17:oklch(17% 0.011 290);
+  --neutral-22:oklch(22% 0.015 290);
+  --neutral-27:oklch(27% 0.019 290);
+  --neutral-33:oklch(33% 0.021 290);
+  --neutral-45:oklch(45% 0.022 290);
+  --neutral-56:oklch(56% 0.023 290);
+  --neutral-71:oklch(71% 0.017 290);
+  --neutral-82:oklch(82% 0.013 290);
+  --neutral-91:oklch(91% 0.008 290);
+  --neutral-95:oklch(95% 0.005 290);
+  --neutral-100:oklch(100% 0 0);
+  --violet-33:oklch(33% 0.135 276);
+  --violet-42:oklch(42% 0.25 276);
+  --violet-48:oklch(48% 0.25 276);
+  --violet-53:oklch(53% 0.25 276);
+  --violet-60:oklch(60% 0.13 276);
+  --violet-71:oklch(71% 0.145 276);
+  --violet-88:oklch(88% 0.056 276);
+  --green-30:oklch(30% 0.055 164);
+  --green-38:oklch(38% 0.071 164);
+  --green-48:oklch(48% 0.098 164);
+  --green-80:oklch(80% 0.115 164);
+  --green-84:oklch(84% 0.095 164);
+  --green-89:oklch(89% 0.06 164);
+  --amber-30:oklch(30% 0.055 74);
+  --amber-38:oklch(38% 0.071 74);
+  --amber-48:oklch(48% 0.097 74);
+  --amber-80:oklch(80% 0.115 74);
+  --amber-84:oklch(84% 0.095 74);
+  --amber-89:oklch(89% 0.06 74);
+  --red-30:oklch(30% 0.09 20);
+  --red-38:oklch(38% 0.104 20);
+  --red-48:oklch(48% 0.17 20);
+  --red-60:oklch(60% 0.12 20);
+  --red-80:oklch(80% 0.1 20);
+  --red-84:oklch(84% 0.075 20);
+  --red-89:oklch(89% 0.049 20);
 
-  --font-family-display:"Readex Pro","Red Hat Text",system-ui,sans-serif;
+  /* Roles. A surface is picked by whose it is: the app's, the collection's or the item's. */
+  --color-surface-app:var(--neutral-27);
+  --color-surface-collection:var(--neutral-22);
+  --color-surface-item:var(--neutral-17);
+  --color-surface-control:var(--neutral-22);
+  --color-surface-popup:var(--neutral-27);
+  --color-text-main:var(--neutral-95);
+  --color-text-supporting:var(--neutral-82);
+  --color-text-quiet:var(--neutral-71);
+  --color-text-link:var(--violet-71);
+  --color-outline-control:var(--neutral-56);
+  /* A control's edge where it sits on a fill. */
+  --color-outline-control-strong:var(--neutral-71);
+  --color-outline-area:var(--neutral-33);
+  /* Under the pointer a button takes a tint and an edge in its own hue: violet, or red for one that
+     removes something. A tick box takes the violet pair, and a field the edge alone. On the error
+     or warning fill they take that fill's own light colour. */
+  --color-outline-action:var(--violet-60);
+  /* Something to choose, under the pointer: lighter than the one that is on. */
+  --color-tint-choice:oklch(from var(--violet-53) l c h / .16);
+  --color-tint-action:oklch(from var(--violet-53) l c h / .3);
+  --color-tint-action-pressed:oklch(from var(--violet-53) l c h / .48);
+  --color-outline-remove:var(--red-60);
+  --color-outline-remove-strong:var(--red-80);
+  --color-tint-remove:oklch(from var(--red-48) l c h / .4);
+  --color-tint-remove-pressed:oklch(from var(--red-48) l c h / .58);
+  --color-tint-on-warning:oklch(from var(--color-on-warning) l c h / .16);
+  --color-tint-on-warning-pressed:oklch(from var(--color-on-warning) l c h / .26);
+  --color-tint-on-error:oklch(from var(--color-on-error) l c h / .16);
+  --color-tint-on-error-pressed:oklch(from var(--color-on-error) l c h / .26);
+  --color-action:var(--violet-48);
+  --color-action-hover:var(--violet-53);
+  --color-action-pressed:var(--violet-42);
+  --color-on-action:var(--neutral-100);
+  --color-here:var(--violet-33);
+  --color-here-edge:var(--violet-71);
+  --color-focus:var(--violet-71);
+  --color-progress:var(--violet-71);
+  /* Each status: its fill, the text on that fill, and its text on a plain surface. */
+  --color-success:var(--green-38);
+  --color-on-success:var(--green-89);
+  --color-text-success:var(--green-80);
+  --color-warning:var(--amber-38);
+  --color-on-warning:var(--amber-89);
+  --color-text-warning:var(--amber-80);
+  --color-error:var(--red-38);
+  --color-on-error:var(--red-89);
+  --color-text-error:var(--red-80);
+  --color-waiting:var(--neutral-33);
+  --color-on-waiting:var(--neutral-82);
+  /* State layers: laid over whatever a control sits on, never fills of their own. */
+  --color-hover:oklch(from var(--neutral-95) l c h / .06);
+  --color-pressed:oklch(from var(--neutral-95) l c h / .12);
+  --color-scrim:oklch(from var(--neutral-12) l c h / .55);
+  --color-shadow:oklch(from var(--neutral-12) l c h / .35);
+
+  /* Seven text styles, picked by what the text is. Weight and size come with the style. The
+     wordmark is a logo, not a text style. */
   --font-family-body:"Red Hat Text",system-ui,-apple-system,"Segoe UI",sans-serif;
   --font-family-mono:"Red Hat Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
-  --font-headline-lg:600 20px/1.2 var(--font-family-display);
-  --font-headline-md:600 17px/1.2 var(--font-family-display);
-  --font-title-lg:600 17px/1.3 var(--font-family-body);
-  --font-title-md:600 15px/1.3 var(--font-family-body);
-  --font-body-md:400 14px/1.5 var(--font-family-body);
-  --font-body-sm:400 13px/1.4 var(--font-family-body);
-  --font-label-lg:500 14px/1 var(--font-family-body);
-  --font-label-md:600 12px/1.3 var(--font-family-body);
-  --font-label-sm:500 11px/1.4 var(--font-family-body);
-  --font-code-md:500 12px/1.5 var(--font-family-mono);
-  --font-code-sm:500 11px/1 var(--font-family-mono);
-  --tracking-label:.06em;
-  --tracking-code:.08em;
+  --font-title:600 18px/1.3 var(--font-family-body);
+  --font-heading:600 15px/1.4 var(--font-family-body);
+  --font-body:400 15px/1.4 var(--font-family-body);
+  --font-label:500 15px/1.4 var(--font-family-body);
+  --font-detail:400 14px/1.4 var(--font-family-body);
+  --font-small:500 12px/1.4 var(--font-family-body);
+  --font-code:500 13px/1.5 var(--font-family-mono);
+  --font-wordmark:600 18px/1.2 "Readex Pro",var(--font-family-body);
 
   --space-2xs:2px;
   --space-xs:4px;
@@ -66,8 +130,7 @@
   --space-2xl:32px;
   --space-3xl:40px;
   /* Density: the deeper something is nested, the closer it sits. Gaps and container padding
-     take one of these four; the plain scale is for the inside of a control. */
-  --space-page:var(--space-xl);
+     take one of these three; the plain scale is for the inside of a control. */
   --space-surface:var(--space-lg);
   --space-nested:var(--space-sm);
   --space-dense:var(--space-xs);
@@ -78,11 +141,13 @@
 
   --size-control:32px;
   --size-control-sm:24px;
-  --size-list-item:60px;
-  --size-change-row:28px;
+  --size-list-item:62px;
+  --size-row:32px;
   --size-tick:16px;
   --size-badge:20px;
-  --size-poster:48px;
+  --size-poster:84px;
+  /* How wide a field gets when its value is a few words. */
+  --size-field:280px;--size-measure:800px;--size-dialog:400px;--size-dialog-reading:640px;
 
   --shadow-overlay:0 8px 24px var(--color-shadow);
   --duration-fast:200ms;
@@ -94,102 +159,103 @@
 }
 @media (prefers-color-scheme:light){:root{
   color-scheme:light;
-  --color-background:oklch(95.5% 0.012 290);
-  --color-surface:oklch(97.6% 0.008 290);
-  --color-surface-raised:oklch(100% 0 0);
-  --color-on-surface:oklch(21.1% 0.041 290);
-  --color-on-surface-muted:oklch(48% 0.05 290);
-  --color-outline:oklch(62% 0.044 290);
-  --color-outline-subtle:oklch(87.7% 0.025 290);
-  --color-primary:oklch(48.1% 0.294 272);
-  --color-primary-hover:oklch(50.7% 0.279 275);
-  --color-primary-pressed:oklch(43.3% 0.269 271);
-  --color-accent:oklch(48.1% 0.294 272);
-  --color-accent-soft:oklch(92.5% 0.039 292);
-  --color-hover:oklch(21.1% 0.041 290 / .06);
-  --color-pressed:oklch(21.1% 0.041 290 / .12);
-  --color-success:oklch(49.8% 0.101 161);
-  --color-success-soft:oklch(93.7% 0.026 166);
-  --color-warning:oklch(48.1% 0.11 60);
-  --color-warning-soft:oklch(92.9% 0.048 77);
-  --color-error:oklch(49.7% 0.188 23);
-  --color-error-soft:oklch(91.6% 0.036 11);
-  --tally-shade:92% calc(c * .25);
-  --tally-number:40% calc(c * .8);
+  --color-surface-app:var(--neutral-91);
+  --color-surface-collection:var(--neutral-95);
+  --color-surface-item:var(--neutral-100);
+  --color-surface-control:var(--neutral-95);
+  --color-surface-popup:var(--neutral-100);
+  --color-text-main:var(--neutral-17);
+  --color-text-supporting:var(--neutral-33);
+  --color-text-quiet:var(--neutral-45);
+  --color-text-link:var(--violet-48);
+  --color-outline-control-strong:var(--neutral-45);
+  --color-outline-area:var(--neutral-82);
+  --color-outline-action:var(--violet-48);
+  --color-tint-choice:oklch(from var(--violet-53) l c h / .07);
+  --color-tint-action:oklch(from var(--violet-53) l c h / .14);
+  --color-tint-action-pressed:oklch(from var(--violet-53) l c h / .24);
+  --color-outline-remove-strong:var(--red-48);
+  --color-tint-remove:oklch(from var(--red-84) l c h / .4);
+  --color-tint-remove-pressed:oklch(from var(--red-84) l c h / .6);
+  --color-here:var(--violet-88);
+  --color-here-edge:var(--violet-48);
+  --color-focus:var(--violet-48);
+  --color-progress:var(--violet-48);
+  --color-success:var(--green-84);
+  --color-on-success:var(--green-30);
+  --color-text-success:var(--green-48);
+  --color-warning:var(--amber-84);
+  --color-on-warning:var(--amber-30);
+  --color-text-warning:var(--amber-48);
+  --color-error:var(--red-84);
+  --color-on-error:var(--red-30);
+  --color-text-error:var(--red-48);
+  --color-waiting:var(--neutral-82);
+  --color-on-waiting:var(--neutral-33);
+  --color-hover:oklch(from var(--neutral-17) l c h / .06);
+  --color-pressed:oklch(from var(--neutral-17) l c h / .12);
 }}
 
 *{box-sizing:border-box}
-body{margin:0;background:var(--color-background);color:var(--color-on-surface);font:var(--font-body-md);height:100dvh;overflow:hidden}
+body{margin:0;background:var(--color-surface-item);color:var(--color-text-main);font:var(--font-body);height:100dvh;overflow:hidden}
 button,input,select{font:inherit;color:inherit}
 button{cursor:pointer}
-:focus-visible{outline:2px solid var(--color-accent);outline-offset:2px}
+:focus-visible{outline:2px solid var(--color-focus);outline-offset:2px}
 /* Scroll bars: a slim rounded thumb in the border colour on a clear track. */
 ::-webkit-scrollbar{width:10px;height:10px}
 ::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
-::-webkit-scrollbar-thumb{background:var(--color-outline-subtle);border:2px solid transparent;border-radius:var(--radius-full);background-clip:content-box}
-::-webkit-scrollbar-thumb:hover,::-webkit-scrollbar-thumb:active{background-color:var(--color-outline)}
-@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:var(--color-outline-subtle) transparent}}
+::-webkit-scrollbar-thumb{background:var(--color-outline-area);border:2px solid transparent;border-radius:var(--radius-full);background-clip:content-box}
+::-webkit-scrollbar-thumb:hover,::-webkit-scrollbar-thumb:active{background-color:var(--color-outline-control)}
+@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:var(--color-outline-area) transparent}}
 /* The browser's own margins, cleared once. Space between things comes from gap and padding. */
-h1,h2,h3,p,ol,dl,dd{margin:0}
-h1{font:var(--font-headline-lg)}
+h1,h2,h3,p,ol,ul,dl,dd{margin:0}
+h1{font:var(--font-title)}
 h1:focus{outline:none}
-h2{font:var(--font-title-md)}
-summary{cursor:pointer;color:var(--color-on-surface-muted);font-weight:500}
-kbd{font:var(--font-code-md);line-height:1;background:var(--color-surface);border:1px solid var(--color-outline);border-bottom-width:2px;border-radius:var(--radius-sm);padding:var(--space-xs) var(--space-sm)}
+h2,h3,strong,b{font:var(--font-heading)}
+summary{cursor:pointer;color:var(--color-text-supporting);font:var(--font-label)}
+kbd{font:var(--font-code);line-height:1;background:var(--color-surface-control);border:1px solid var(--color-outline-control);border-bottom-width:2px;border-radius:var(--radius-sm);padding:var(--space-xs) var(--space-sm)}
 
 /* Text */
-.mono{font:var(--font-code-md);font-weight:400;overflow-wrap:anywhere}
-.muted{color:var(--color-on-surface-muted)}
+.mono{font:var(--font-code);overflow-wrap:anywhere}
+.supporting{color:var(--color-text-supporting)}
 .block{display:block}
-.label{font:var(--font-label-sm);letter-spacing:var(--tracking-label);text-transform:uppercase;color:var(--color-on-surface-muted)}
-.title{display:inline;font:var(--font-title-lg)}
-.sub{font:var(--font-title-md)}
-/* The five status tones, as a text colour. A component that takes a tone adds its own fill. */
-.ok{color:var(--color-success)}.sug{color:var(--color-accent)}.warn{color:var(--color-warning)}.bad{color:var(--color-error)}.off{color:var(--color-on-surface-muted)}
+.small{font:var(--font-small);color:var(--color-text-quiet)}
+/* What a value is, set beside or above it. */
+.fieldname{font:var(--font-detail);color:var(--color-text-supporting)}
+.title{display:inline;font:var(--font-title)}
+.heading{font:var(--font-heading)}
+/* The four status tones, as text on a plain surface. */
+.ok{color:var(--color-text-success)}.warn{color:var(--color-text-warning)}.bad{color:var(--color-text-error)}.off{color:var(--color-text-supporting)}
+/* The same tones as a fill with its own text: a count, a pill, a note or a banner. A tone with no
+   colour of its own is one that waits. */
+.toned{background:var(--color-waiting);color:var(--color-on-waiting)}
+.toned.ok{background:var(--color-success);color:var(--color-on-success)}
+.toned.warn{background:var(--color-warning);color:var(--color-on-warning)}
+.toned.bad{background:var(--color-error);color:var(--color-on-error)}
 .sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
 
 /* While an action runs, controls stop responding but keep their look: the wait shows where it was
-   started and where its result lands, not across the screen. `.off` marks a control that is
-   unavailable for a reason of its own. */
-.working :disabled:not(.off),[aria-busy="true"] :disabled:not(.off){opacity:1;cursor:progress}
+   started and where its result lands, not across the screen. */
+.working :disabled,[aria-busy="true"] :disabled{opacity:1;cursor:progress}
 
-/* A page: what sits above the split, the split filling what is left, and anything below it. */
-.page{display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr);grid-auto-rows:auto;gap:var(--space-page);min-height:0}
-.page>.card{align-self:start}
-/* Nothing above the split. */
-.page.bare{grid-template-rows:minmax(0,1fr)}
-.above{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-surface)}
-
-/* A pane keeps its contents in a middle column, with a column of padding either side. Something
-   that runs edge to edge (a band, a rule, a tinted row) spans all three and pads itself. */
-.detail,.band{display:grid;grid-template-columns:[full-start] var(--space-surface) [content-start] minmax(0,1fr) [content-end] var(--space-surface) [full-end]}
-.detail>*,.band>*{grid-column:content}
-.detail>.band,.detail>.bleed,.band>.matching{grid-column:full}
-.detail:has(>.band:first-child){padding-top:0}
+/* A page: its areas filling the height, and a footer below them if it is a step. */
+.page{display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);grid-auto-rows:auto;min-height:0}
 
 /* A wrapping run of controls or words. */
 .row{display:flex;flex-wrap:wrap;gap:var(--space-nested);align-items:center}
 .between{justify-content:space-between}
 /* A run of fields, each with its label beside it. */
 .numbers{padding-block:0}
-.numbers label{display:flex;align-items:center;gap:var(--space-nested);color:var(--color-on-surface-muted);font:var(--font-body-sm);font-weight:500}
+.numbers label{display:flex;align-items:center;gap:var(--space-nested);color:var(--color-text-supporting);font:var(--font-detail)}
 .numbers .input{width:calc(2 * var(--space-3xl))}
-.numbers .input.wide{width:auto;max-width:280px}
+.numbers .input.wide{width:auto;min-width:calc(4 * var(--space-3xl));max-width:var(--size-field)}
 /* A tick box with its label, or with the thing it selects. */
 .pick{display:flex;align-items:center;gap:var(--space-nested);cursor:pointer}
 
-/* A heading over a list. Once the list is long enough to be worth scrolling, the block may shrink
-   to a floor and its row takes only the height the pane has left. */
-.fill{display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr);row-gap:var(--space-dense)}
-.fill:has(>.scroll>:nth-child(2 of :not(.cols))){min-height:112px;overflow:hidden}
-/* Its rows run the width of the pane and pad themselves. */
-.fill.bleed{row-gap:0}
-.fill.bleed>:first-child{padding-inline:var(--space-surface)}
-.fill.bleed>:first-child:has(*){padding-bottom:var(--space-nested)}
 /* Keeps visually hidden labels inside the box that scrolls them. */
 .scroll{position:relative;overflow-y:auto;min-height:0}
-.capped{max-height:min(30vh,220px);padding-top:var(--space-nested)}
+.capped{max-height:min(25vh,220px);padding-top:var(--space-nested)}
 .capped+p{padding-top:var(--space-nested)}
 
 /* A note about a control, for the pointer and for keyboard focus. Made and placed by tip.ts. */
-.tip{position:fixed;inset:auto;margin:0;max-width:min(360px,calc(100vw - 2 * var(--space-page)));padding:var(--space-xs) var(--space-sm);border:1px solid var(--color-outline);border-radius:var(--radius-sm);background:var(--color-surface-raised);color:var(--color-on-surface);font:var(--font-body-sm);box-shadow:var(--shadow-overlay);overflow-wrap:anywhere;pointer-events:none}
+.tip{position:fixed;inset:auto;margin:0;max-width:min(360px,calc(100vw - 2 * var(--space-surface)));padding:var(--space-xs) var(--space-sm);border:1px solid var(--color-outline-control);border-radius:var(--radius-sm);background:var(--color-surface-popup);color:var(--color-text-main);font:var(--font-detail);box-shadow:var(--shadow-overlay);overflow-wrap:anywhere;pointer-events:none}

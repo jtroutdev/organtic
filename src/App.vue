@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import { byPerson } from "../core/batch.ts";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { focusOn } from "./focus.ts";
+import { useHeld } from "./held.ts";
 import {
+  announce,
   api,
   apply,
   canPreview,
@@ -9,12 +12,14 @@ import {
   confirmed,
   go,
   init,
+  plural,
   run,
   store,
 } from "./store.ts";
 import type { Page } from "./store.ts";
 import ActionButton from "./components/ActionButton.vue";
 import AppDialog from "./components/AppDialog.vue";
+import DropZone from "./components/DropZone.vue";
 import NavTab from "./components/NavTab.vue";
 import NoticeBanner from "./components/NoticeBanner.vue";
 import WizardSteps from "./components/WizardSteps.vue";
@@ -89,18 +94,43 @@ const SHORTCUTS: [keys: string[], action: string][] = [
   [["/"], "Jump to the title search on Matching"],
   [[`${mod}+O`], "Add files"],
   [[`${mod}+Shift+O`], "Add folder"],
-  [["Esc"], "Close an open form or clear the file selection"],
+  [["Esc"], "Close what is open, or clear the selection"],
   [[`${mod}+Plus`, `${mod}+Minus`], `Make the interface larger or smaller; so does the scroll wheel with ${mod} held`],
   [[`${mod}+0`], "Put the interface back to its default size"],
   [["?"], "Show this list"],
 ];
 
-const dropping = ref(false);
+/** The note on what the browser preview is, until it is dismissed. */
+const example = ref(true);
+/** Takes a message away. The button goes with it, so focus goes to the page's heading. */
+function dismiss(clear: () => void) {
+  clear();
+  const heading = document.querySelector<HTMLElement>("main h1");
+  heading?.setAttribute("tabindex", "-1");
+  void focusOn("main h1");
+}
+
+// Said once for a wait long enough to notice, whichever page shows it.
+watch(
+  useHeld(() => !!store.reading),
+  (now) => now && announce(store.reading?.total === undefined ? "Reading files." : "Restoring the last queue."),
+);
+/** Files held over the window. While a batch runs they are not taken, and the pointer says so. */
+function hold(event: DragEvent) {
+  if (!event.dataTransfer?.types.includes("Files")) return;
+  event.preventDefault();
+  store.dropping = !store.batch && !store.reading;
+  event.dataTransfer.dropEffect = store.dropping ? "copy" : "none";
+}
+/** Moving from one part of the window to another leaves nothing. */
+function letGo(event: DragEvent) {
+  if (!event.relatedTarget) store.dropping = false;
+}
 async function drop(event: DragEvent) {
-  dropping.value = false;
+  store.dropping = false;
   const files = [...(event.dataTransfer?.files ?? [])];
   // Files dropped while a batch runs are not taken: adding them would leave the batch's page.
-  if (!files.length || store.batch) return;
+  if (!files.length || store.batch || store.reading) return;
   await go("review");
   await run(() => api.addDropped(files));
 }
@@ -113,7 +143,7 @@ function step(by: number) {
   items[Math.min(Math.max(at + by, 0), items.length - 1)]?.click();
 }
 async function add(folder: boolean) {
-  if (store.batch) return;
+  if (store.batch || store.reading) return;
   await go("review");
   await run(folder ? api.addFolder : api.addFiles);
 }
@@ -155,9 +185,10 @@ onMounted(() => {
 });
 onUnmounted(() => window.removeEventListener("keydown", shortcut));
 
-// A new page is announced by its heading taking focus, as a page load would.
+// A new page is announced by its heading taking focus, as a page load would. That includes the one
+// an emptied or a filled queue brings up by itself, where the control that had focus is gone.
 watch(
-  () => store.visits,
+  [() => store.visits, view],
   async () => {
     document.title = `${LABELS[view.value]} · Organtic`;
     await nextTick();
@@ -174,9 +205,9 @@ watch(
   >
   <div
     class="wrap"
-    :class="{ dropping, working: store.busy }"
-    @dragover.prevent="dropping = !store.batch"
-    @dragleave="dropping = false"
+    :class="{ working: store.busy }"
+    @dragover="hold"
+    @dragleave="letGo"
     @drop.prevent="drop"
   >
     <header class="top">
@@ -201,35 +232,51 @@ watch(
         >
           {{ LABELS[id] }}
         </NavTab>
-        <NavTab aria-haspopup="dialog" @click="help?.open()">Shortcuts</NavTab>
+        <ActionButton variant="quiet" aria-haspopup="dialog" @click="help?.open()">Shortcuts</ActionButton>
       </nav>
     </header>
     <main id="content" tabindex="-1">
       <div class="notices">
-        <NoticeBanner v-if="!api.desktop" tone="ask"
+        <NoticeBanner v-if="!api.desktop && example" tone="off"
           >This browser preview uses example files and a canned catalogue. Open
-          the desktop app to work with your own files.</NoticeBanner
-        >
-        <NoticeBanner v-if="store.startNotice" tone="bad" role="alert"
-          >{{ store.startNotice
-          }}<template #action>
-            <ActionButton @click="store.startNotice = ''">Dismiss</ActionButton>
+          the desktop app to work with your own files.<template #action>
+            <ActionButton aria-label="Dismiss the note on example files" @click="dismiss(() => (example = false))">Dismiss</ActionButton>
           </template>
         </NoticeBanner>
-        <NoticeBanner v-if="store.error" tone="bad" role="alert"
+        <NoticeBanner v-if="store.startNotice" tone="warn" role="alert"
+          >{{ store.startNotice
+          }}<template #action>
+            <ActionButton @click="dismiss(() => (store.startNotice = ''))">Dismiss</ActionButton>
+          </template>
+        </NoticeBanner>
+        <NoticeBanner v-if="store.nothing" tone="warn" role="alert"
+          >{{ store.nothing
+          }}<template #action>
+            <ActionButton @click="dismiss(() => (store.nothing = ''))">Dismiss</ActionButton>
+          </template>
+        </NoticeBanner>
+        <NoticeBanner v-if="store.error" :key="store.failures" :tone="byPerson(store.error) ? 'warn' : 'bad'" role="alert"
           >{{ store.error
           }}<template #action>
-            <ActionButton @click="store.error = ''">Dismiss</ActionButton>
+            <ActionButton @click="dismiss(() => (store.error = ''))">Dismiss</ActionButton>
           </template>
         </NoticeBanner>
       </div>
       <component :is="pages[view]" />
+      <!-- On any page but Add files, whose own zone lights up. -->
+      <div v-if="store.dropping && view !== 'add'" class="landing">
+        <DropZone over>
+          <p class="title">Drop to add</p>
+          <p v-if="store.queue.groups.length" class="supporting">They join the {{ plural(store.queue.groups.length, "group") }} in the queue.</p>
+          <p v-else class="supporting">They are grouped and matched for you to confirm.</p>
+        </DropZone>
+      </div>
     </main>
   </div>
   <p class="sr-only" role="status" aria-live="polite">{{ store.notice }}</p>
-  <AppDialog ref="help" labelledby="help-title">
-    <h2 id="help-title">Keyboard shortcuts</h2>
-    <dl>
+  <AppDialog ref="help" reading>
+    <template #title>Keyboard shortcuts</template>
+    <dl class="keys">
       <template v-for="[keys, action] in SHORTCUTS" :key="action">
         <dt>
           <template v-for="key in keys" :key="key"
@@ -240,31 +287,31 @@ watch(
         <dd>{{ action }}</dd>
       </template>
     </dl>
-    <form method="dialog">
-      <ActionButton variant="primary" type="submit">Close</ActionButton>
-    </form>
+    <template #actions><ActionButton type="submit">Close</ActionButton></template>
   </AppDialog>
 </template>
 
 <style scoped>
 /* The header, then the page. The window never scrolls: grid rows pin everything in place. */
 .wrap{height:100dvh;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr)}
-.dropping{outline:2px dashed var(--color-accent);outline-offset:calc(-1 * var(--space-xs))}
-.top{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:var(--space-nested) var(--space-page);align-items:center;border-bottom:1px solid var(--color-outline-subtle);padding:var(--space-nested) var(--space-page)}
-.brand{display:flex;align-items:baseline;gap:var(--space-nested);font:var(--font-headline-md);letter-spacing:-.01em}
-.brand small{font:var(--font-label-sm);color:var(--color-on-surface-muted);letter-spacing:var(--tracking-label);text-transform:uppercase}
+.top{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:var(--space-nested) var(--space-surface);align-items:center;background:var(--color-surface-app);border-bottom:1px solid var(--color-outline-area);padding:var(--space-nested) var(--space-surface)}
+.brand{display:flex;align-items:baseline;gap:var(--space-nested);font:var(--font-wordmark)}
+.brand small{font:var(--font-small);color:var(--color-text-quiet)}
 .steps{justify-self:center}
 .tabs{display:flex;flex-wrap:wrap;gap:var(--space-dense)}
-/* Notices, then the page: what sits above the split, the split filling what is left, and anything
-   below it. */
-main{position:relative;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr);gap:var(--space-page);overflow:hidden;min-width:0;padding:var(--space-page)}
+/* Notices, each a strip of the frame, then the page. Areas run edge to edge. */
+main{position:relative;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr);overflow:hidden;min-width:0}
 main:focus{outline:none}
 /* With no notice to show, the page is the only row. */
 main:has(>.notices:empty){grid-template-rows:minmax(0,1fr)}
-.notices{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-surface)}
+.notices{display:grid;grid-template-columns:minmax(0,1fr)}
+.notices .banner{border-bottom:1px solid var(--color-outline-area);border-radius:0}
 .notices:empty{display:none}
-.skip{position:absolute;left:var(--space-page);top:calc(-2 * var(--size-control));background:var(--color-primary);color:var(--color-on-primary);padding:var(--space-sm) var(--space-md);border-radius:var(--radius-md);font-weight:600;z-index:var(--z-skip)}
+.landing{position:absolute;inset:0;z-index:var(--z-overlay);display:grid;padding:var(--space-surface);background:var(--color-surface-item);pointer-events:none}
+.skip{position:absolute;left:var(--space-surface);top:calc(-2 * var(--size-control));background:var(--color-action);color:var(--color-on-action);padding:var(--space-sm) var(--space-md);border-radius:var(--radius-md);font:var(--font-label);z-index:var(--z-skip)}
 .skip:focus{top:var(--space-nested)}
+.keys{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-nested) var(--space-surface);align-items:center}
+.keys dt{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-dense)}
 /* Too narrow for one line: the steps take a line of their own under the name and the tabs. */
 @media (max-width:1040px){
   .top{grid-template-columns:minmax(0,1fr) auto}

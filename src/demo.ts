@@ -1,6 +1,7 @@
 // Browser preview: the real queue logic over example files and a canned catalogue.
 // Nothing here reads or renames local files or contacts a metadata source.
 import type { MediaApi } from "../core/api.ts";
+import { STOPPED, STOPPED_BEFORE, UNDO_STOPPED } from "../core/batch.ts";
 import { parseMediaPath } from "../core/parse.ts";
 import { musicParsed, trackHints } from "../core/music.ts";
 import { bufferSource } from "../core/tags.ts";
@@ -17,6 +18,7 @@ import type {
   MediaFile,
   QueueUpdate,
   BatchProgress,
+  Reading,
   SourcesState,
 } from "../core/types.ts";
 
@@ -376,6 +378,7 @@ const planner: Planner = {
     let done = 0;
     // The checks before the first change, which can take a while on a network share.
     await new Promise((resolve) => setTimeout(resolve, 800));
+    if (signal?.aborted) throw Object.assign(new Error(STOPPED_BEFORE), { started: false });
     onProgress?.(0, total);
     for (; done < total; done = Math.min(total, done + step)) {
       if (signal?.aborted) break;
@@ -388,7 +391,7 @@ const planner: Planner = {
         createdAt: plan.createdAt,
         count: total,
         status: "interrupted",
-        stopped: "You stopped the batch.",
+        stopped: STOPPED,
         operations: plan.operations.map((op, index) => ({
           type: op.type,
           source: op.type === "move" || op.type === "rename" ? op.source : undefined,
@@ -396,9 +399,7 @@ const planner: Planner = {
           outcome: index < done ? ("done" as const) : ("pending" as const),
         })),
       });
-      throw new Error(
-        `Stopped after ${done} operations: You stopped the batch. Open History to review or undo this batch.`,
-      );
+      return { id: plan.id, completed: done, warnings: [], renamed: [], stopped: STOPPED };
     }
     batches.unshift({
       id: plan.id,
@@ -412,12 +413,12 @@ const planner: Planner = {
         outcome: "done" as const,
       })),
     });
-    return { id: plan.id, completed: plan.operations.length };
+    return { id: plan.id, completed: plan.operations.length, warnings: [], renamed: [] };
   },
 };
 
 // One batch that stopped part-way, so History has every outcome to show.
-const STOPPED = `${ROOT}/Fargo (1996)`;
+const FARGO = `${ROOT}/Fargo (1996)`;
 type DemoBatch = Omit<BatchSummary, "outcomes" | "root"> & { operations: BatchChange[] };
 /** A batch as History lists it, worked out as the desktop app does from its record. */
 const summarise = ({ operations, ...batch }: DemoBatch): BatchSummary => {
@@ -432,26 +433,26 @@ const batches: DemoBatch[] = [
     createdAt: "2026-10-10T19:42:00.000Z",
     count: 5,
     status: "interrupted",
-    stopped: `The disk is full: ${STOPPED}/Fargo (1996).nfo`,
+    stopped: `The disk is full: ${FARGO}/Fargo (1996).nfo`,
     operations: [
-      { type: "mkdir", target: STOPPED, outcome: "done" },
+      { type: "mkdir", target: FARGO, outcome: "done" },
       {
         type: "move",
         source: `${ROOT}/Fargo.1996.1080p.BluRay-GRP/fargo.mkv`,
-        target: `${STOPPED}/Fargo (1996).mkv`,
+        target: `${FARGO}/Fargo (1996).mkv`,
         outcome: "done",
       },
       {
         type: "download",
-        target: `${STOPPED}/poster.jpg`,
+        target: `${FARGO}/poster.jpg`,
         outcome: "skipped",
         message: "The image source could not be reached.",
       },
       {
         type: "write",
-        target: `${STOPPED}/Fargo (1996).nfo`,
+        target: `${FARGO}/Fargo (1996).nfo`,
         outcome: "failed",
-        message: `The disk is full: ${STOPPED}/Fargo (1996).nfo`,
+        message: `The disk is full: ${FARGO}/Fargo (1996).nfo`,
       },
       { type: "rmdir", target: `${ROOT}/Fargo.1996.1080p.BluRay-GRP`, outcome: "pending" },
     ],
@@ -461,6 +462,8 @@ const listeners: ((update: QueueUpdate) => void)[] = [];
 const progressListeners: ((progress: BatchProgress) => void)[] = [];
 const reportProgress = (kind: BatchProgress["kind"]) => (done: number, total: number) =>
   progressListeners.forEach((listener) => listener({ kind, done, total }));
+const readingListeners: ((reading: Reading | null) => void)[] = [];
+const reportReading = (reading: Reading | null) => readingListeners.forEach((listener) => listener(reading));
 /** Stops the batch or undo running in the preview. */
 let stopRunning = () => {};
 /**
@@ -496,7 +499,24 @@ const session = new Session({
   // As the desktop app does: a burst of changes arrives as one update.
   defer: (flush) => setTimeout(flush, 16),
 });
-const addExamples = () => session.addFiles({
+// `?reading=N` makes each step of reading take N milliseconds.
+const slow = Number(new URLSearchParams((globalThis as { location?: { search?: string } }).location?.search).get("reading")) || 60;
+// Reading takes a moment here, as a folder on a disk or a network drive does.
+async function addExamples() {
+  const all = exampleFiles();
+  let going = true;
+  stopRunning = () => (going = false);
+  for (let found = 0; found < all.length; found += 3) {
+    reportReading({ files: found });
+    await new Promise((resolve) => setTimeout(resolve, slow));
+    if (!going) return reportReading(null);
+  }
+  const added = session.fresh(all).length;
+  const done = putExamples();
+  reportReading({ files: all.length, added });
+  await done;
+}
+const putExamples = () => session.addFiles({
     files: (files = exampleFiles()),
     unread: [
       { path: `${ROOT}/Private`, reason: "Permission was denied" },
@@ -507,7 +527,7 @@ const addExamples = () => session.addFiles({
 export const demoApi: MediaApi = {
   desktop: false,
   async load() {
-    void addExamples();
+    void putExamples();
     return {
       queue: withExampleCovers(session.state()),
       settings,
@@ -522,6 +542,7 @@ export const demoApi: MediaApi = {
   },
   onQueue: (listener) => void listeners.push(listener),
   onProgress: (listener) => void progressListeners.push(listener),
+  onReading: (listener) => void readingListeners.push(listener),
   // The browser zooms the preview itself.
   onSettings: () => {},
   stop: async () => stopRunning(),
@@ -562,7 +583,7 @@ export const demoApi: MediaApi = {
     await new Promise((resolve) => setTimeout(resolve, 400));
     return structuredClone(batches.find((item) => item.id === batchId)?.operations ?? []);
   },
-  // The desktop app asks first; the preview removes at once.
+  // History asks on the page before it calls either of these.
   async removeBatch(batchId) {
     const index = batches.findIndex((item) => item.id === batchId);
     if (index >= 0) batches.splice(index, 1);
@@ -578,7 +599,7 @@ export const demoApi: MediaApi = {
     try {
       for (let done = 0; done <= total; done++) {
         if (controller.signal.aborted)
-          throw new Error("You stopped the undo part-way. Undo the batch again from History to put back the rest.");
+          throw new Error(UNDO_STOPPED);
         progress(done, total);
         if (done < total) await new Promise((resolve) => setTimeout(resolve, 300));
       }
