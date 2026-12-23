@@ -177,11 +177,13 @@ Each reason has its own property.
 
 - **Nothing dims without a reason.** `blocked` is that reason, in a few words with no full stop: what to do ("Enter a title to search for") or what is wrong ("Nothing has changed since the last save"). Leave it undefined when there is none. In a footer the same words also stand beside the button.
 - `loading="count"` is for applying and undoing a batch, and for Restore on Add files: "Restoring 12 of 41". All three also take `disabled`, for when other work runs.
-- `loading` is for an action that waits on something the app cannot count: one that has files matched (Search, Merge, Move, Include for a file set aside, and Use this on a match card), Check and save on a source's key, and Refresh in History. The last two take it only for their own work, and `disabled` whenever the app is busy. Where every row or card has one, only the one that was pressed shows it, and all of them, that one too, are `disabled` whenever the app is busy.
-- Search, Merge and Move turn while an action the person started is running, a search included. Lookups in the background are not one: only Search and Move wait for those, and only for their own group's.
-- Switching to another match is the exception. It holds up no search, so while it runs Search, Merge and Move are `disabled` and do not turn.
+- `loading` is for an action that waits on something the app cannot count: one that has files matched (Search, Merge, Move, Save on a file's numbers, Include for a file set aside, and Use this on a match card), Check and save on a source's key, and Refresh in History. The last two take it only for their own work, and `disabled` whenever the app is busy. Where every row or card has one, only the one that was pressed shows it, and all of them, that one too, are `disabled` whenever the app is busy.
+- **A lookup holds only its own group**, whoever started it. While a group is looked up, its Search, Merge, Move and Save turn and are `disabled`, since each would start another. Its Remove works. Nothing outside the group waits: files can be added, other groups searched, merged, confirmed and removed, and settings changed. Merge for the ticked groups is free too, whichever of them are being looked up.
+- Confirm and next waits for its group's lookup. It is `disabled` at first and `blocked="It is still being looked up"` once that has lasted 200ms (`useHeld()`), so a short wait does not flash. With no match yet, Next group stands in its place.
+- Switching to another match shows on the card that was pressed, so while it runs that group's Search, Merge, Move and Save are `disabled` and do not turn.
+- In code, `run()` holds the window until its request returns, and `runAside()` does not. A request that returns as soon as the queue has the change (adding, searching, merging, moving) uses `run()`. One that returns with its result (another match, the numbering, the episode order) uses `runAside()`.
 - Everything else that acts on the queue, a file, the settings or the system takes `:disabled="store.busy"`, even while its own work runs. That includes Show in folder, and Add folder and Add files, whose work is shown in the [drop zone](#drop-zone) or [over the queue](#files-being-read). One that acts on the group being looked up waits for that too. Stop is never held by other work. It is `disabled` only where it stays on screen while the work is stopping, which is an undo in History. For lookups it goes with its bar, and on Preview words take its place.
-- A button that asks first, or opens the dialog of its action, waits as the action itself does: Clear queue is `disabled`, Merge is `loading`.
+- A button that asks first, or opens the dialog of its action, waits as the action itself does: Clear queue is `disabled`; Merge in a group's header is `loading` while that group is looked up.
 - Apply is `disabled` as well while the preview is being worked out again, since what is on screen is no longer what it would do.
 - A button that only changes what the app shows (opens a dialog or a row's form, closes, unticks, lists more, goes to a page) is not held, with two exceptions. While a batch is applied everything on Preview but Stop is `disabled` or gone. The notice about problem files needs nothing for this, since no batch can start while it is there. And the buttons of a finished batch are `disabled` for their first second, since one sits where the busy button was.
 
@@ -296,11 +298,11 @@ After Use this the keyboard is on Details of the same card, and if the choice fa
 
 - **Being looked up, or in line for it, with no results yet:** one card given `null`, whoever started the lookup. It is the same card with nothing on it: a block with a picture's sign where the poster goes, a bar for each line, the outline of Use this with a bar in it, and a bar for Details, each where it will be on a card whose title takes one line. The bars are medium, but the year's is short. The card keeps its `surface-control`, and its edge is the area outline. It follows the rules of every [outline](#outline). It has `aria-hidden="true"`; the list is `aria-busy` and the header says Looking up.
 - **Being searched again:** the cards stay until the new ones come, with Use this `disabled`.
-- **Being switched to:** the Use this that was pressed takes `loading`. Every other one is `disabled`.
+- **Being switched to:** the Use this that was pressed takes `loading`. Every other one is `disabled`. The card that was in use still says In use until the files have their new names.
 
 ### Markup of the strip
 
-`busy` is true while an action the person started is running or the group is being looked up. `choosing` is the group and the match being switched to. `source` is the source's name as people know it: TMDB, TVmaze, Kitsu, MusicBrainz.
+`busy` is true while an action the person started is running or the group is being looked up. `choosing` is the group and the match being switched to. `inUse` is the match in use, which stays the old one until the switch is done. `source` is the source's name as people know it: TMDB, TVmaze, Kitsu, MusicBrainz.
 
 ```vue
 <ul v-if="group.candidates.length || group.status === 'matching'" class="strip" :class="{ albums: group.kind === 'music' }" role="list" aria-label="Matches" :aria-busy="group.status === 'matching' || undefined">
@@ -310,7 +312,7 @@ After Use this the keyboard is on Details of the same card, and if the choice fa
     :key="idOf(candidate)"
     :candidate="candidate"
     :source="SOURCES[candidate.provider]"
-    :chosen="group.chosen === index"
+    :chosen="inUse === index"
     :album="candidate.kind === 'music'"
     :disabled="busy"
     :loading="choosing?.key === group.key && choosing.index === index"
@@ -1248,7 +1250,7 @@ What shows while the app works, and where files come in. A wait says what is bei
 | --- | --- | --- |
 | Files are being read, and how many there are is not known | Words that count, with Stop | The [drop zone](#drop-zone) on Add files; [a bar](#files-being-read) over the queue |
 | Work with a total | The count on the button that started it, `loading="count"`, and a [progress bar](#progress) where the page has room for one | Restore; Apply and Undo; lookups, which nobody pressed a button for, have the bar alone |
-| Work with nothing to count, from a button | `loading` on that button | Search, Merge, Move, Include, Use this, Check and save, Refresh |
+| Work with nothing to count, from a button | `loading` on that button | Search, Merge, Move, Save on a file's numbers, Include, Use this, Check and save, Refresh |
 | Something about to appear where there is nothing yet | Its [outline](#outline) | Matches, a preview, History's first read, a batch's changes, a poster |
 | Something on screen being worked out again | It stays, with a few words beside its name, and what would act on it waits | Preview's pane bar says "Working out the new names" and Apply is `disabled` |
 | One item of a list | `busy` on its [count](#count-in-a-list) | A group being looked up |

@@ -73,8 +73,8 @@ interface Group {
   yearFirst?: { title: string; year: number };
   /** Says which sources could not be searched, when some could. */
   missed?: string;
-  /** Bumped whenever a lookup starts, so a slower earlier lookup cannot overwrite a newer one. */
-  lookup: number;
+  /** The lookup this group is waiting for; its status is "matching" exactly while it has one. */
+  work: Work | null;
   /** The status to return to if a queued lookup is cancelled. */
   before?: QueueGroup["status"];
   /** Where this group's folders are created, when not where its files were added from. */
@@ -87,18 +87,35 @@ interface Group {
   release?: Release | null;
 }
 
+/**
+ * One lookup of a group, from when it is asked for until the group has its result. A newer one
+ * takes its place on the group, and then whatever the older one brings back is not used.
+ */
+interface Work {
+  /** Asked for by the person: it does not wait in line, is not counted, and Stop leaves it be. */
+  byHand: boolean;
+  /** Ask TVmaze even when TMDB is sure, as a search the person typed does. */
+  everySource: boolean;
+  /** The status the group ends on. Null while its match is still being looked for. */
+  lands: QueueGroup["status"] | null;
+  /** False while it waits in line. */
+  started: boolean;
+  /** Resolves when it is over, whether or not its result was used. It never rejects. */
+  done: Promise<void>;
+}
+
 /** One batch of queued lookups; cancelling replaces it so late finishers are not counted. */
 interface LookupRun {
   done: number;
   total: number;
-  cancelled: boolean;
 }
 interface LookupJob {
   group: Group;
+  work: Work;
   run: LookupRun;
   finish: () => void;
 }
-const newRun = (): LookupRun => ({ done: 0, total: 0, cancelled: false });
+const newRun = (): LookupRun => ({ done: 0, total: 0 });
 
 const SOURCES: Record<ProviderName, string> = {
   tmdb: "TMDB",
@@ -182,7 +199,7 @@ export class Session {
    * so a file's group is found without scanning the queue.
    */
   private ownerOf = new Map<string, string>();
-  private plan: { plan: Plan; fileIds: string[] } | null = null;
+  private plan: { plan: Plan; fileIds: string[]; groups: Set<string> } | null = null;
   private manualGroups = 0;
   private run = newRun();
   /** A source making every request to it wait, and when that ends; null when none is. */
@@ -406,18 +423,21 @@ export class Session {
   }
 
   /**
-   * Records that these groups changed, drops the previewed plan, and sends an update soon.
-   * Every change to a group's fields, files or results must name the group here, or the
-   * window keeps showing its old description.
+   * Records that these groups changed and sends an update soon. Every change to a group's
+   * fields, files or results must name the group here, or the window keeps showing its old
+   * description. The previewed plan is dropped, unless none of them is or will be part of it:
+   * a lookup elsewhere in the queue changes nothing that Preview shows.
    */
   private changed(...groups: Group[]) {
-    this.plan = null;
+    if (!groups.length || groups.some((group) => group.status === "confirmed" || this.plan?.groups.has(group.key)))
+      this.plan = null;
     for (const group of groups) this.dirty.add(group.key);
     this.send();
   }
 
   /** For changes that reach every group: the settings, the files' paths, or clearing. */
   private changedAll() {
+    this.plan = null;
     this.described.clear();
     this.listsChanged = true;
     this.changed(...this.groups.values());
@@ -495,7 +515,10 @@ export class Session {
     return files.filter((file) => !known.has(file.path));
   }
 
-  /** Adds scanned files and looks up matches for the groups they form or join. */
+  /**
+   * Adds scanned files and queues lookups for the groups they form or join. Resolves once the
+   * window has been sent the groups; their lookups carry on (see `settled`).
+   */
   async addFiles(scan: ScanResult): Promise<void> {
     this.unread = scan.unread;
     const fresh = this.fresh(scan.files);
@@ -504,10 +527,11 @@ export class Session {
       this.files.set(file.id, file);
     }
     this.listsChanged = true;
-    await this.place(fresh);
+    this.place(fresh);
+    await this.sent();
   }
 
-  private async place(files: MediaFile[]) {
+  private place(files: MediaFile[]) {
     const touched: Group[] = [];
     const tracks: TrackFile[] = files.flatMap((file) =>
       file.track ? [{ id: file.id, path: file.path, hints: file.track }] : [],
@@ -537,7 +561,7 @@ export class Session {
     }
     this.listsChanged = true;
     this.changed(...touched);
-    await this.schedule(
+    this.schedule(
       touched.filter(
         (group) => group.chosen !== null || this.settings.autoMatch,
       ),
@@ -563,77 +587,163 @@ export class Session {
       ordering: null,
       keepNumbers: false,
       numbering: "tmdb",
-      lookup: 0,
+      work: null,
     };
   }
 
+  /** Whether this is still the lookup its group is waiting for, and the group is still here. */
+  private holds(group: Group, work: Work) {
+    return group.work === work && this.groups.get(group.key) === group;
+  }
+
+  /** Gives a group a new lookup, in place of any it had. */
+  private begin(group: Group, wanted: Partial<Work>): Work {
+    if (!group.work) group.before = group.status;
+    const work: Work = {
+      byHand: false,
+      everySource: false,
+      lands: null,
+      started: false,
+      done: Promise.resolve(),
+      ...wanted,
+    };
+    group.work = work;
+    group.status = "matching";
+    group.reason = "Waiting to be looked up.";
+    return work;
+  }
+
   /**
-   * Queues lookups for these groups and resolves once each has finished or been
-   * cancelled. A few run at a time: quick for a folder of shows without flooding
-   * the provider.
+   * Queues lookups for these groups. A few run at a time: quick for a folder of shows without
+   * flooding the provider. A group already waiting for a lookup is not given a second one.
    */
-  private schedule(groups: Group[]): Promise<void> {
-    if (!groups.length) return Promise.resolve();
+  private schedule(groups: Group[]) {
     const run = this.run;
-    run.total += groups.length;
-    const jobs = groups.map((group) => {
-      if (group.status !== "matching") group.before = group.status;
-      group.status = "matching";
-      group.reason = "Waiting to be looked up.";
-      group.lookup++;
-      return new Promise<void>((finish) =>
-        this.waiting.push({ group, run, finish }),
-      );
-    });
+    for (const group of groups) {
+      if (group.work) {
+        // Its files changed. One that has not placed them yet takes them as they are then.
+        if (group.work.started && group.work.lands) this.startAgain(group);
+        continue;
+      }
+      const work = this.begin(group, { lands: group.chosen === null ? null : group.status });
+      run.total++;
+      work.done = new Promise((finish) => this.waiting.push({ group, work, run, finish }));
+    }
     this.changed(...groups);
     this.pump();
-    return Promise.all(jobs).then(() => {});
   }
 
   private pump() {
     while (this.active.size < 3 && this.waiting.length) {
       const job = this.waiting.shift()!;
-      const { group, run } = job;
+      if (!this.holds(job.group, job.work)) {
+        this.over(job);
+        continue;
+      }
       this.active.add(job);
-      void (async () => {
-        try {
-          if (run.cancelled || !this.groups.has(group.key)) return;
-          if (group.chosen !== null) await this.resolve(group, group.before);
-          else await this.lookUp(group);
-        } finally {
-          this.active.delete(job);
-          if (run === this.run) {
-            if (++run.done >= run.total) this.run = newRun();
-            this.send();
-          }
-          job.finish();
-          this.pump();
-        }
-      })();
+      void this.carryOut(job.group, job.work).then(() => {
+        this.active.delete(job);
+        this.over(job);
+        this.pump();
+      });
     }
+  }
+
+  /** Counts a queued lookup as done. */
+  private over(job: LookupJob) {
+    if (job.run === this.run) {
+      if (++job.run.done >= job.run.total) this.run = newRun();
+      this.send();
+    }
+    job.finish();
+  }
+
+  /** Lets go of queued lookups whose group is gone, or has been given another one since. */
+  private passOver() {
+    const stale = this.waiting.filter((job) => !this.holds(job.group, job.work));
+    if (!stale.length) return;
+    this.waiting = this.waiting.filter((job) => this.holds(job.group, job.work));
+    for (const job of stale) this.over(job);
+  }
+
+  /** Starts a lookup the person asked for, ahead of every one a folder added. */
+  private startNow(group: Group, wanted: Partial<Work> = {}) {
+    const work = this.begin(group, { byHand: true, ...wanted });
+    this.passOver();
+    work.done = this.carryOut(group, work);
+  }
+
+  /** Starts a group's lookup over, from where it had got to and ending as it would have. */
+  private startAgain(group: Group) {
+    const { byHand, everySource, lands } = group.work!;
+    this.startNow(group, { byHand, everySource, lands });
+  }
+
+  /** Works out a group's names again, after its files or the numbers read from them changed. */
+  private refresh(group: Group) {
+    // One still looking for the match takes the files as they are once it has it.
+    const finding = group.work && !group.work.lands;
+    if (finding || group.chosen === null) this.changed(group);
+    else this.startNow(group, { lands: group.work?.lands ?? group.status });
+  }
+
+  private async carryOut(group: Group, work: Work) {
+    work.started = true;
+    group.reason = work.lands ? "Looking up new names." : "Looking up matches.";
+    this.changed(group);
+    try {
+      if (work.lands) await this.resolve(group, work);
+      else if (group.kind === "music") await this.lookUpAlbum(group, work);
+      else await this.lookUp(group, work);
+    } catch (error) {
+      if (!this.holds(group, work)) return;
+      if (!work.lands) group.candidates = [];
+      this.unmatched(group, messageOf(error));
+      this.changed(group);
+    }
+  }
+
+  /** Resolves once a group has no lookup left to wait for, and the window has its result. */
+  private async finished(group: Group) {
+    while (group.work && this.groups.get(group.key) === group) await group.work.done;
+    await this.sent();
+  }
+
+  /** Resolves once no lookup is waiting or running, and the window has their results. */
+  async settled() {
+    for (;;) {
+      const works = [...this.groups.values()].flatMap((group) => group.work ?? []);
+      for (const job of this.active) works.push(job.work);
+      if (!works.length) break;
+      await Promise.all(works.map((work) => work.done));
+    }
+    await this.sent();
   }
 
   /**
    * Stops the lookups started by adding files. Groups not yet looked up are left for
-   * a manual search; anything already matched keeps its match.
+   * a manual search; anything already matched keeps its match. One the person asked for
+   * themselves carries on.
    */
   cancelLookups() {
     if (!this.run.total) return;
-    this.run.cancelled = true;
     this.run = newRun();
     const queued = this.waiting.splice(0);
-    const hit = [...queued, ...this.active].map((job) => job.group);
+    const working = [...this.groups.values()].filter((group) => group.work);
+    const hit = working.filter((group) => !group.work!.byHand);
     for (const group of hit) {
-      // Discards whatever an in-flight request for this group returns.
-      group.lookup++;
       // Only a group that already had names worked out keeps its match.
       if (group.chosen !== null && group.results.size && group.before) {
+        // Discards whatever an in-flight request for this group returns.
+        group.work = null;
         group.status = group.before;
         group.reason = "Lookup cancelled. Search to refresh this group.";
       } else
         this.unmatched(group, "Lookup cancelled. Search to find a match.");
     }
+    // This ends every request on its way, so what the person asked for is asked again.
     this.providers.cancel();
+    for (const group of working) if (group.work) this.startAgain(group);
     queued.forEach((job) => job.finish());
     this.changed(...hit);
   }
@@ -648,7 +758,9 @@ export class Session {
       this.groups.delete(key);
       removed = true;
     }
-    if (removed) this.changed();
+    if (!removed) return;
+    this.passOver();
+    this.changed();
   }
 
   clear() {
@@ -660,6 +772,7 @@ export class Session {
     this.editedTracks.clear();
     this.included.clear();
     this.unread = [];
+    this.cancelLookups();
     this.changedAll();
   }
 
@@ -669,7 +782,8 @@ export class Session {
     if (!file?.parsed.skip) return;
     file.parsed.skip = null;
     this.included.add(fileId);
-    await this.place([file]);
+    this.place([file]);
+    await this.sent();
   }
 
   /** Leaves a file out of the next batch without removing it from its group. */
@@ -687,7 +801,8 @@ export class Session {
   /**
    * Moves files into another group, or into a new group of their own when `targetKey`
    * is null. This is how a group is split, and moving every file of a group merges it.
-   * Returns the key of the group the files ended up in.
+   * Returns the key of the group the files ended up in, once the window has been sent the
+   * move; the new names are looked up after that.
    */
   async moveFiles(fileIds: string[], targetKey: string | null): Promise<string> {
     if (!Array.isArray(fileIds) || !fileIds.length)
@@ -733,15 +848,14 @@ export class Session {
       for (const fileId of leaving) this.ownerOf.set(fileId, target.key);
       if (!from.fileIds.length) this.groups.delete(from.key);
     }
+    this.passOver();
     this.changed(...sources, target);
     // Refresh both sides: the moved files need the target's match, and each source's
     // summary no longer counts them.
-    for (const from of sources)
-      if (this.groups.has(from.key) && from.chosen !== null)
-        await this.resolve(from);
-    if (target.chosen !== null) await this.resolve(target);
-    else if (targetKey === null && this.settings.autoMatch)
-      await this.lookUp(target);
+    for (const from of sources) if (this.groups.has(from.key)) this.refresh(from);
+    if (targetKey === null && this.settings.autoMatch) this.startNow(target);
+    else this.refresh(target);
+    await this.sent();
     return target.key;
   }
 
@@ -771,9 +885,8 @@ export class Session {
       episodeTitle: null,
     });
     this.edited.set(fileId, { season, episode, episodeEnd });
-    if (group.chosen === null) this.changed(group);
-    else await this.resolve(group);
-    await this.sent();
+    this.refresh(group);
+    await this.finished(group);
   }
 
   /**
@@ -795,9 +908,8 @@ export class Session {
     if (first) throw new Error(first);
     Object.assign(file.track, { disc, track });
     this.editedTracks.set(fileId, { disc, track });
-    if (group.chosen === null) this.changed(group);
-    else await this.resolve(group);
-    await this.sent();
+    this.refresh(group);
+    await this.finished(group);
   }
 
   /** Has one group's folders created in another folder; null goes back to where its files were added from. */
@@ -846,6 +958,7 @@ export class Session {
   }
 
   private unmatched(group: Group, reason: string) {
+    group.work = null;
     group.status = "unmatched";
     group.chosen = null;
     group.release = null;
@@ -855,109 +968,99 @@ export class Session {
     group.reason = reason;
   }
 
-  /** `everySource`: a search the person asked for, which asks TVmaze even when TMDB is sure. */
-  private async lookUp(group: Group, everySource = false) {
-    const lookup = ++group.lookup;
-    group.status = "matching";
-    group.reason = "Looking up matches.";
-    this.changed(group);
-    if (group.kind === "music") return this.lookUpAlbum(group, lookup);
-    try {
-      const input = {
-        kind: group.kind,
-        anime: group.anime,
-        query: group.query,
-        language: this.settings.language,
-      };
-      // TVmaze is asked only when TMDB alone does not settle the match.
-      const settles = (wanted: { title: string; year: number | null }) =>
-        everySource ? undefined : (found: Candidate[]) => rankCandidates(wanted, found).confident;
-      const { found, failed } = await this.providers.searchAll({
-        ...input,
-        year: group.year,
-        enough: settles({ title: group.query, year: group.year }),
-      });
-      if (lookup !== group.lookup || !this.groups.has(group.key)) return;
-      if (!found.length) {
-        if (group.kind === "movie" && !this.providers.hasToken)
-          throw new Error("Add a TMDB token in Settings to match films.");
-        if (failed[0]) throw new Error(failed[0].message);
-      }
-      const names = failed.map((item) => SOURCES[item.provider]);
-      group.missed = names.length
-        ? `${names.join(" and ")} could not be searched, so ${names.length === 1 ? "its" : "their"} results are missing.`
-        : "";
-      let { ranked, confident, rival } = rankCandidates(
-        { title: group.query, year: group.year },
-        found,
+  /** Finds the match for a film or show, then what its files need from it. */
+  private async lookUp(group: Group, work: Work) {
+    const input = {
+      kind: group.kind,
+      anime: group.anime,
+      query: group.query,
+      language: this.settings.language,
+    };
+    // TVmaze is asked only when TMDB alone does not settle the match.
+    const settles = (wanted: { title: string; year: number | null }) =>
+      work.everySource ? undefined : (found: Candidate[]) => rankCandidates(wanted, found).confident;
+    const { found, failed } = await this.providers.searchAll({
+      ...input,
+      year: group.year,
+      enough: settles({ title: group.query, year: group.year }),
+    });
+    if (!this.holds(group, work)) return;
+    if (!found.length) {
+      if (group.kind === "movie" && !this.providers.hasToken)
+        throw new Error("Add a TMDB token in Settings to match films.");
+      if (failed[0]) throw new Error(failed[0].message);
+    }
+    const names = failed.map((item) => SOURCES[item.provider]);
+    group.missed = names.length
+      ? `${names.join(" and ")} could not be searched, so ${names.length === 1 ? "its" : "their"} results are missing.`
+      : "";
+    let { ranked, confident, rival } = rankCandidates(
+      { title: group.query, year: group.year },
+      found,
+    );
+    // Some libraries put the year first: "1999 - The Matrix". A leading number is read as
+    // part of the title, as in "1917" or "2001 A Space Odyssey", so try it as the year
+    // only when the name as written finds nothing certain.
+    let yearFirst: Group["yearFirst"];
+    const leading = /^((?:19|20)\d{2})(?: *- *| +)(\S.*)$/.exec(group.query);
+    const wanted = leading && { title: leading[2]!, year: Number(leading[1]) };
+    // A year later in the name rules this out, unless it is the same year again.
+    if (!confident && wanted && (group.year === null || group.year === wanted.year)) {
+      const again = rankCandidates(
+        wanted,
+        (await this.providers.searchAll({ ...input, query: wanted.title, year: wanted.year, enough: settles(wanted) }))
+          .found,
       );
-      // Some libraries put the year first: "1999 - The Matrix". A leading number is read as
-      // part of the title, as in "1917" or "2001 A Space Odyssey", so try it as the year
-      // only when the name as written finds nothing certain.
-      let yearFirst: Group["yearFirst"];
-      const leading = /^((?:19|20)\d{2})(?: *- *| +)(\S.*)$/.exec(group.query);
-      const wanted = leading && { title: leading[2]!, year: Number(leading[1]) };
-      // A year later in the name rules this out, unless it is the same year again.
-      if (!confident && wanted && (group.year === null || group.year === wanted.year)) {
+      if (!this.holds(group, work)) return;
+      if (again.confident) {
+        ({ ranked, confident, rival } = again);
+        yearFirst = wanted;
+      }
+    }
+    // Anime is often released under its romaji title, which general catalogues list
+    // under the English one. Ask Kitsu what else it is called and try again.
+    let via = "";
+    if (!confident && group.anime && this.settings.animeTitles) {
+      const titles = await this.providers
+        .alternativeTitles(group.kind, group.query)
+        .catch(() => []);
+      for (const title of titles.slice(0, 2)) {
         const again = rankCandidates(
-          wanted,
-          (await this.providers.searchAll({ ...input, query: wanted.title, year: wanted.year, enough: settles(wanted) }))
-            .found,
+          { title, year: null },
+          (await this.providers.searchAll({ ...input, query: title, enough: settles({ title, year: null }) })).found,
         );
-        if (lookup !== group.lookup || !this.groups.has(group.key)) return;
-        if (again.confident) {
-          ({ ranked, confident, rival } = again);
-          yearFirst = wanted;
-        }
+        if (!again.confident) continue;
+        ({ ranked, confident, rival } = again);
+        via = title;
+        break;
       }
-      // Anime is often released under its romaji title, which general catalogues list
-      // under the English one. Ask Kitsu what else it is called and try again.
-      let via = "";
-      if (!confident && group.anime && this.settings.animeTitles) {
-        const titles = await this.providers
-          .alternativeTitles(group.kind, group.query)
-          .catch(() => []);
-        for (const title of titles.slice(0, 2)) {
-          const again = rankCandidates(
-            { title, year: null },
-            (await this.providers.searchAll({ ...input, query: title, enough: settles({ title, year: null }) })).found,
-          );
-          if (!again.confident) continue;
-          ({ ranked, confident, rival } = again);
-          via = title;
-          break;
-        }
-        if (lookup !== group.lookup || !this.groups.has(group.key)) return;
-      }
-      group.via = via;
-      group.yearFirst = yearFirst;
-      group.candidates = ranked.map(({ candidate, score, fit }) => ({
-        ...candidate,
-        fit,
-        weak: score < 0.85,
-      }));
-      const [best] = ranked;
-      if (!best)
-        this.unmatched(group, "No results. Edit the title and search again.");
-      else if (!confident && rival && rival.score >= 0.85)
-        this.unmatched(
-          group,
-          ["More than one result fits this name equally well. Choose one.", group.missed]
-            .filter(Boolean)
-            .join(" "),
-        );
-      else {
-        group.chosen = 0;
-        group.orderings = [];
-        group.ordering = null;
-        group.keepNumbers = false;
-        await this.resolve(group, confident ? "suggested" : "review", lookup);
-        return;
-      }
-    } catch (error) {
-      if (lookup !== group.lookup) return;
-      group.candidates = [];
-      this.unmatched(group, messageOf(error));
+      if (!this.holds(group, work)) return;
+    }
+    group.via = via;
+    group.yearFirst = yearFirst;
+    group.candidates = ranked.map(({ candidate, score, fit }) => ({
+      ...candidate,
+      fit,
+      weak: score < 0.85,
+    }));
+    const [best] = ranked;
+    if (!best)
+      this.unmatched(group, "No results. Edit the title and search again.");
+    else if (!confident && rival && rival.score >= 0.85)
+      this.unmatched(
+        group,
+        ["More than one result fits this name equally well. Choose one.", group.missed]
+          .filter(Boolean)
+          .join(" "),
+      );
+    else {
+      group.chosen = 0;
+      group.orderings = [];
+      group.ordering = null;
+      group.keepNumbers = false;
+      work.lands = confident ? "suggested" : "review";
+      await this.resolve(group, work);
+      return;
     }
     this.changed(group);
   }
@@ -966,43 +1069,37 @@ export class Session {
    * Finds the release an album's files are. Files already tagged with one release are looked
    * up by it; otherwise MusicBrainz is searched by the album's name and artist.
    */
-  private async lookUpAlbum(group: Group, lookup: number) {
-    try {
-      const tracks = group.fileIds.length;
-      const wanted = { album: group.query, artist: group.artist ?? null, year: group.year, tracks };
-      let found: ReleaseCandidate[];
-      let tagged = false;
-      if (group.releaseId && group.query === group.parsedTitle) {
-        const release = await this.providers.release(group.releaseId).catch(() => null);
-        found = release ? [release] : [];
-        tagged = found.length > 0;
-      } else found = [];
-      if (!found.length) found = await this.providers.searchReleases({ album: wanted.album, artist: wanted.artist });
-      if (lookup !== group.lookup || !this.groups.has(group.key)) return;
-      const { ranked, confident } = rankReleases(wanted, found);
-      group.missed = "";
-      group.via = tagged ? "tags" : "";
-      group.candidates = ranked.map(({ candidate, score, fit }) =>
-        albumCandidate(candidate, fit, !tagged && score < 0.85),
-      );
-      if (!ranked.length) this.unmatched(group, "No results. Edit the album name and search again.");
-      else {
-        group.chosen = 0;
-        await this.resolve(group, tagged || confident ? "suggested" : "review", lookup);
-        return;
-      }
-    } catch (error) {
-      if (lookup !== group.lookup) return;
-      group.candidates = [];
-      this.unmatched(group, messageOf(error));
+  private async lookUpAlbum(group: Group, work: Work) {
+    const wanted = { album: group.query, artist: group.artist ?? null, year: group.year };
+    let found: ReleaseCandidate[];
+    let tagged = false;
+    if (group.releaseId && group.query === group.parsedTitle) {
+      const release = await this.providers.release(group.releaseId).catch(() => null);
+      found = release ? [release] : [];
+      tagged = found.length > 0;
+    } else found = [];
+    if (!found.length) found = await this.providers.searchReleases({ album: wanted.album, artist: wanted.artist });
+    if (!this.holds(group, work)) return;
+    const { ranked, confident } = rankReleases({ ...wanted, tracks: group.fileIds.length }, found);
+    group.missed = "";
+    group.via = tagged ? "tags" : "";
+    group.candidates = ranked.map(({ candidate, score, fit }) =>
+      albumCandidate(candidate, fit, !tagged && score < 0.85),
+    );
+    if (!ranked.length) this.unmatched(group, "No results. Edit the album name and search again.");
+    else {
+      group.chosen = 0;
+      work.lands = tagged || confident ? "suggested" : "review";
+      await this.resolve(group, work);
+      return;
     }
     this.changed(group);
   }
 
   /** Places an album's files on the chosen release's tracks. */
-  private async resolveAlbum(group: Group, status: Group["status"], lookup: number) {
+  private async resolveAlbum(group: Group, work: Work, status: Group["status"]) {
     const candidate = group.candidates[group.chosen ?? -1];
-    if (!candidate) return;
+    if (!candidate) throw new Error("Search again and choose a result.");
     const files = group.fileIds.map((id) => this.files.get(id)!);
     const results = new Map<string, ResolveResult>();
     let release: Release | null = null;
@@ -1040,9 +1137,10 @@ export class Session {
     } catch (error) {
       for (const file of files) results.set(file.id, { error: messageOf(error) });
     }
-    if (lookup !== group.lookup || !this.groups.has(group.key)) return;
+    if (!this.holds(group, work)) return;
     group.results = results;
     group.release = release;
+    group.work = null;
     group.status = status;
     const problems = [...results.values()].filter((result) => "error" in result).length;
     const missing = release ? release.trackCount - (files.length - problems) : 0;
@@ -1066,19 +1164,21 @@ export class Session {
     this.changed(group);
   }
 
-  /** Fetches what the chosen match needs for every file in the group, e.g. episode titles. */
-  private async resolve(
-    group: Group,
-    status: Group["status"] = group.status,
-    lookup = ++group.lookup,
-  ) {
-    if (group.kind === "music") return this.resolveAlbum(group, status, lookup);
+  /**
+   * Fetches what the chosen match needs for every file in the group, e.g. episode titles, and
+   * ends the lookup.
+   */
+  private async resolve(group: Group, work: Work) {
+    const status = work.lands!;
+    if (group.kind === "music") return this.resolveAlbum(group, work, status);
     const candidate = group.candidates[group.chosen ?? -1];
-    if (!candidate) return;
+    if (!candidate) throw new Error("Search again and choose a result.");
     // A restored group's episode order came from a file, and its id goes into the source's
     // address, so it is used only once the show's own list of orders names it.
     if (group.kind === "tv" && group.ordering !== null && !group.orderings.length) {
-      group.orderings = await this.providers.orderings(candidate).catch(() => []);
+      const known = await this.providers.orderings(candidate).catch(() => []);
+      if (!this.holds(group, work)) return;
+      group.orderings = known;
       if (!group.orderings.some((item) => item.id === group.ordering)) {
         group.ordering = null;
         group.keepNumbers = false;
@@ -1086,6 +1186,7 @@ export class Session {
     }
     const files = group.fileIds.map((id) => this.files.get(id)!);
     const results = new Map<string, ResolveResult>();
+    let { orderings } = group;
     try {
       const numbered = files.filter(
         (file) =>
@@ -1112,7 +1213,7 @@ export class Session {
       );
       // Offer the show's other orderings; having none, or failing to list them, is fine.
       if (group.kind === "tv" && !group.ordering)
-        group.orderings = await this.providers
+        orderings = await this.providers
           .orderings(candidate)
           .catch(() => []);
       numbered.forEach((file, index) => results.set(file.id, resolved[index]!));
@@ -1125,8 +1226,10 @@ export class Session {
       for (const file of files)
         results.set(file.id, { error: messageOf(error) });
     }
-    if (lookup !== group.lookup || !this.groups.has(group.key)) return;
+    if (!this.holds(group, work)) return;
     group.results = results;
+    group.orderings = orderings;
+    group.work = null;
     group.status = status;
     const problems = [...results.values()].filter((r) => "error" in r).length;
     const seasonless = files.filter(
@@ -1187,15 +1290,23 @@ export class Session {
     this.changed(group);
   }
 
-  /** Looks up again every group that has no results, e.g. after a token was added. */
-  async retryUnmatched() {
-    await this.schedule(
-      [...this.groups.values()].filter(
-        (group) => group.status === "unmatched" && !group.candidates.length,
-      ),
-    );
+  /**
+   * Looks up again every group that has no results, e.g. after a token was added. One whose
+   * lookup is on its way was asked about without it, so it gets another try if that finds nothing.
+   */
+  retryUnmatched() {
+    const run = this.run;
+    const empty = (group: Group) => group.status === "unmatched" && !group.candidates.length;
+    for (const { group, work } of this.active)
+      void work.done.then(() => {
+        // Not when Stop ended it.
+        if ((this.run === run || run.done >= run.total) && this.groups.get(group.key) === group && empty(group))
+          this.schedule([group]);
+      });
+    this.schedule([...this.groups.values()].filter(empty));
   }
 
+  /** Looks a group up by what was typed. Resolves once the window shows that it is under way. */
   async search(key: string, request: SearchRequest) {
     const group = this.group(key);
     if (typeof request?.query !== "string" || !request.query.trim())
@@ -1209,15 +1320,16 @@ export class Session {
         group.query = split[2]!.trim();
       }
       if (group.query !== group.parsedTitle) group.year = null;
-      await this.lookUp(group, true);
-      return;
+      this.startNow(group, { everySource: true });
+      return this.sent();
     }
     if (request.kind === "music") throw new Error("Only an album can be searched as music.");
     group.anime = request.kind === "anime";
     if (!group.anime) group.kind = request.kind === "tv" ? "tv" : "movie";
     // The typed title replaces the parsed one, so its year no longer applies.
     if (group.query !== group.parsedTitle) group.year = null;
-    await this.lookUp(group, true);
+    this.startNow(group, { everySource: true });
+    await this.sent();
   }
 
   /** For a Kitsu match, says whose numbering ended up in the names when that is not the default. */
@@ -1243,8 +1355,8 @@ export class Session {
   async setNumbering(key: string, numbering: Catalogue) {
     const group = this.group(key);
     group.numbering = numbering === "tvdb" ? "tvdb" : "tmdb";
-    if (group.chosen !== null) await this.resolve(group);
-    else this.changed(group);
+    this.refresh(group);
+    await this.finished(group);
   }
 
   /**
@@ -1257,9 +1369,11 @@ export class Session {
       throw new Error("That episode order is not available for this show.");
     group.ordering = id;
     group.keepNumbers = id !== null && keepNumbers === true;
-    if (group.chosen !== null) await this.resolve(group);
+    this.refresh(group);
+    await this.finished(group);
   }
 
+  /** Switches to another of the matches found. Resolves once its names are worked out. */
   async choose(key: string, index: number) {
     const group = this.group(key);
     // A property name such as "slice" would read off the prototype and pass the test below,
@@ -1278,8 +1392,8 @@ export class Session {
       group.keepNumbers = false;
     }
     group.chosen = index;
-    await this.resolve(group, "confirmed");
-    await this.sent();
+    this.startNow(group, { lands: "confirmed" });
+    await this.finished(group);
   }
 
   confirm(key: string) {
@@ -1337,7 +1451,11 @@ export class Session {
       })),
       { templates, organize, subtitles, sidecars, nfo, removeEmpty, artwork, tags, tagsOtherFormats },
     );
-    this.plan = { plan, fileIds: selections.map(({ file }) => file.id) };
+    this.plan = {
+      plan,
+      fileIds: selections.map(({ file }) => file.id),
+      groups: new Set(confirmed.map((group) => group.key)),
+    };
 
     // An imported folder that takes its title's name is shown under that name, beside its
     // old one, the way a new title folder would be.
@@ -1619,7 +1737,7 @@ export class Session {
       // A confirmed group being looked up again, after a correction, is still confirmed.
       const confirmed =
         group.status === "confirmed" ||
-        (group.status === "matching" && group.before === "confirmed");
+        (group.work !== null && (group.work.lands ?? group.before) === "confirmed");
       const chosen = group.candidates[group.chosen ?? -1];
       if (confirmed && chosen) {
         const { fit: _fit, weak: _weak, ...candidate } = chosen;
@@ -1726,14 +1844,13 @@ export class Session {
     const loose = saved.skipped.flatMap((file) => take(file, false) ?? []);
     this.listsChanged = true;
     this.changed(...restored);
-    await Promise.all([
-      this.schedule(
-        restored.filter((group) => group.chosen !== null || this.settings.autoMatch),
-      ),
-      // Set-aside files go where an import would put them; one that no longer reads as an
-      // extra joins a group.
-      this.place(loose),
-    ]);
+    this.schedule(
+      restored.filter((group) => group.chosen !== null || this.settings.autoMatch),
+    );
+    // Set-aside files go where an import would put them; one that no longer reads as an
+    // extra joins a group.
+    this.place(loose);
+    await this.sent();
     return report;
   }
 }

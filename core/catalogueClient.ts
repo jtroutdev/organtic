@@ -131,6 +131,8 @@ export class CatalogueClient {
   cancel() {
     this.controller.abort();
     this.controller = new AbortController();
+    // One asked for again at once is a new request, not a share in the abandoned one.
+    this.inflight.clear();
   }
   /** The signal every request is made with, so cancelling abandons them together. */
   get signal() {

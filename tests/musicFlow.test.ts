@@ -142,6 +142,7 @@ async function setup(
     defer: (flush) => flush(),
   });
   await session.addFiles(await scanPaths([path.join(dir, root)], { audio: true }));
+  await session.settled();
   const album = () => session.state().groups.find((group) => group.kind === "music")!;
   return { dir, session, asked, journals, album };
 }
@@ -285,6 +286,7 @@ test("a search can name the artist, and music and video files never share a grou
   const group = album();
   assert.equal(group.parsedTitle, "Rip");
   await session.search(group.key, { query: "Radiohead - OK Computer", kind: "music" });
+  await session.settled();
   const query = asked.findLast((url) => url.searchParams.has("query"))!.searchParams.get("query");
   assert.equal(query, 'release:"OK Computer" AND artist:"Radiohead"');
   assert.equal(album().query, "OK Computer");
@@ -322,6 +324,7 @@ test("a confirmed album is saved and restored with its release", async (t) => {
     defer: (flush) => flush(),
   });
   const report = await again.restore(saved, await scanSaved(saved.groups.flatMap((group) => group.files)));
+  await again.settled();
   assert.equal(report.files, 2);
   const restored = again.state().groups[0]!;
   assert.equal(restored.status, "confirmed");
@@ -356,6 +359,7 @@ test("a disc and track given by hand return once the window has the result", asy
     defer: (flush) => setTimeout(flush, 16),
   });
   await session.addFiles(await scanPaths([dir], { audio: true }));
+  await session.settled();
   await session.choose(session.state().groups[0]!.key, 0);
   for (let tries = 0; tries < 200 && JSON.stringify(window) !== JSON.stringify(session.state()); tries++)
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -402,6 +406,7 @@ test("two files on one track: a disc and track given by hand moves one, and is s
     defer: (flush) => flush(),
   });
   await again.restore(saved, await scanSaved(saved.groups.flatMap((group) => group.files)));
+  await again.settled();
   const restored = again.state().groups[0]!.files.find((item) => item.source.endsWith("01b.flac"))!;
   assert.equal(restored.target, "Radiohead/OK Computer (1997)/02 - Paranoid Android.flac");
   // A damaged saved number is refused.
@@ -742,6 +747,7 @@ test("while MusicBrainz is busy, lookups say it is waiting and until when", asyn
   });
   const before = Date.now();
   await session.addFiles(await scanPaths([dir], { audio: true }));
+  await session.settled();
   // Every update while a wait lasts carries it; each new wait is a new end.
   const named = [...new Map(waits.flatMap((wait) => (wait ? [[wait.until, wait] as const] : []))).values()];
   assert.deepEqual(

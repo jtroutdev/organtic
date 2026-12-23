@@ -133,9 +133,13 @@ const FILMS = [
 let busyLeft =
   Number(new URLSearchParams((globalThis as { location?: { search?: string } }).location?.search).get("busy")) || 0;
 
+// `?lookups=N` makes each answer take N milliseconds, to see what can be done meanwhile.
+const answerAfter =
+  Number(new URLSearchParams((globalThis as { location?: { search?: string } }).location?.search).get("lookups")) || 350;
+
 async function catalogue(url: URL): Promise<Response> {
   // A real source takes a moment; without this, progress and cancelling never show.
-  await new Promise((resolve) => setTimeout(resolve, 350));
+  await new Promise((resolve) => setTimeout(resolve, answerAfter));
   if (url.hostname === "musicbrainz.org" && busyLeft > 0) {
     busyLeft--;
     return new Response("", { status: 503 });

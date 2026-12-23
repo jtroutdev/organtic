@@ -80,6 +80,7 @@ async function setup(t: TestContext, names: string[], settings: Partial<AppSetti
   // Whatever a test did, the window ends up showing exactly the session's queue.
   t.after(() => assert.deepEqual(window, session.state(), "the window's queue drifted from the session's"));
   await session.addFiles(await scanPaths([dir]));
+  await session.settled();
   const group = (title: string) => session.state().groups.find((g) => g.parsedTitle === title)!;
   return { dir, session, states, group };
 }
@@ -252,6 +253,7 @@ test("choosing, searching again and changing settings update the queue", async (
   assert.equal(typo.status, "unmatched");
   assert.match(typo.reason, /No results/);
   await session.search(typo.key, { query: "Arrival", kind: "movie" });
+  await session.settled();
   assert.equal(group("Arival").status, "suggested");
 
   session.updateSettings(mergeSettings({ preset: "jellyfin", organize: false }));
@@ -273,11 +275,14 @@ test("the queue lists what the last import could not read, until the next import
   assert.deepEqual(session.state().unread, []);
   const unread = [{ path: "/films/Private", reason: "Permission was denied" }];
   await session.addFiles({ files: [], unread });
+  await session.settled();
   assert.deepEqual(session.state().unread, unread);
   assert.ok(session.state().groups.length > 0);
   await session.addFiles({ files: [], unread: [] });
+  await session.settled();
   assert.deepEqual(session.state().unread, []);
   await session.addFiles({ files: [], unread });
+  await session.settled();
   session.clear();
   assert.deepEqual(session.state().unread, []);
 });
@@ -285,6 +290,7 @@ test("the queue lists what the last import could not read, until the next import
 test("films need a TMDB token, extras can be included, and the destination can change", async (t) => {
   const { session, group, dir } = await setup(t, ["in/Arrival.2016.mkv", "in/Arrival.2016-sample.mkv"]);
   await session.include(session.state().skipped[0]!.id);
+  await session.settled();
   assert.equal(session.state().skipped.length, 0);
   assert.equal(group("Arrival").files.length, 2);
 
@@ -307,6 +313,7 @@ test("films need a TMDB token, extras can be included, and the destination can c
   });
   await fs.writeFile(path.join(dir, "in/Arrival.2016.720p.mkv"), "another copy");
   await offline.addFiles(await scanPaths([path.join(dir, "in")]));
+  await offline.settled();
   assert.match(offline.state().groups[0]!.reason, /Add a TMDB token/);
 });
 
@@ -341,6 +348,7 @@ test("an imported show folder is renamed, and files left in the queue follow it"
     planner: { createPlan, applyPlan: (plan) => applyPlan(plan, path.join(dir, ".journals")) },
   });
   await session.addFiles(await scanPaths([path.join(dir, "Severance")]));
+  await session.settled();
   assert.equal(session.state().groups[0]!.destination, path.join(dir, "Severance"));
   session.confirmSuggested();
   const preview = await session.preview();
@@ -375,6 +383,7 @@ test("a film found among a show's episodes can be sent to another folder on its 
   ]);
   session.clear();
   await session.addFiles(await scanPaths([path.join(dir, "tv/Severance")]));
+  await session.settled();
   session.confirmSuggested();
   session.setDestination(group("Arrival").key, path.join(dir, "movies"));
   assert.equal(group("Arrival").destination, path.join(dir, "movies"));
@@ -457,6 +466,7 @@ test("groups can be split and merged by moving files", async (t) => {
   const severance = group("Severance");
   session.confirm(severance.key);
   assert.equal(await session.moveFiles([typo.files[0]!.id], severance.key), severance.key);
+  await session.settled();
   assert.equal(session.state().groups.some((g) => g.parsedTitle === "Severence"), false);
   assert.deepEqual(
     group("Severance").files.map((file) => [file.label, !!file.target]),
@@ -469,9 +479,11 @@ test("groups can be split and merged by moving files", async (t) => {
   assert.equal(solaris.files.length, 1);
   const cut = group("Solaris Directors Cut");
   const merged = await session.moveFiles([cut.files[0]!.id], solaris.key);
+  await session.settled();
   assert.equal(group("Solaris").files.length, 2);
   await session.choose(merged, 0);
   const split = await session.moveFiles([group("Solaris").files[1]!.id], null);
+  await session.settled();
   assert.notEqual(split, merged);
   assert.equal(group("Solaris").files.length, 1);
   assert.equal(group("Solaris").status, "confirmed");
@@ -480,6 +492,7 @@ test("groups can be split and merged by moving files", async (t) => {
 
   // Moving a film into a show treats it as an episode that still needs a number.
   await session.moveFiles([fresh.files[0]!.id], group("Severance").key);
+  await session.settled();
   assert.match(group("Severance").files[2]!.issue!, /No episode number/);
   assert.match(group("Severance").reason, /1 file could not be matched/);
 
@@ -523,11 +536,11 @@ test("lookups report progress and can be cancelled", async (t) => {
   const statuses = () => session.state().groups.map((g) => g.status);
 
   // First run: let everything finish and watch the counter climb.
-  const first = session.addFiles(await scanPaths([dir]));
+  await session.addFiles(await scanPaths([dir]));
   assert.deepEqual(session.state().lookups, { done: 0, total: 5, waiting: null });
   assert.deepEqual(statuses(), Array(5).fill("matching"));
   open();
-  await first;
+  await session.settled();
   assert.equal(session.state().lookups, null);
   const seen = states.flatMap((state) => (state.lookups ? [state.lookups.done] : []));
   assert.deepEqual([...new Set(seen)], [0, 1, 2, 3, 4]);
@@ -537,7 +550,7 @@ test("lookups report progress and can be cancelled", async (t) => {
   session = make();
   gate = new Promise<void>((resolve) => (open = resolve));
   aborted.length = 0;
-  const second = session.addFiles(await scanPaths([dir]));
+  await session.addFiles(await scanPaths([dir]));
   assert.deepEqual(session.state().lookups, { done: 0, total: 5, waiting: null });
   session.cancelLookups();
   assert.equal(session.state().lookups, null);
@@ -545,7 +558,7 @@ test("lookups report progress and can be cancelled", async (t) => {
   assert.match(session.state().groups[0]!.reason, /Lookup cancelled/);
   const before = states.length;
   open();
-  await second;
+  await session.settled();
   // The held requests were aborted, and nothing they returned reached the queue.
   assert.ok(aborted.length >= 3 && aborted.every(Boolean));
   assert.equal(states.length, before);
@@ -557,6 +570,7 @@ test("lookups report progress and can be cancelled", async (t) => {
   // A cancelled group can still be searched by hand.
   const solaris = session.state().groups.find((g) => g.parsedTitle === "Solaris")!;
   await session.search(solaris.key, { query: "Solaris", kind: "movie" });
+  await session.settled();
   assert.equal(session.state().groups.find((g) => g.key === solaris.key)!.candidates.length, 2);
 
   // A matched group that was only being refreshed keeps its match and status when cancelled.
@@ -564,16 +578,19 @@ test("lookups report progress and can be cancelled", async (t) => {
     query: "Arrival",
     kind: "movie",
   });
+  await session.settled();
   const arrival = () => session.state().groups.find((g) => g.parsedTitle === "Arrival")!;
   session.confirm(arrival().key);
   await fs.mkdir(path.join(dir, "more"));
   await fs.writeFile(path.join(dir, "more/Arrival.2016.1080p.mkv"), "second copy");
   gate = new Promise<void>((resolve) => (open = resolve));
-  const third = session.addFiles(await scanPaths([path.join(dir, "more")]));
+  // Its answers are kept, so it is stopped before it has had a turn to use them.
+  const adding = session.addFiles(await scanPaths([path.join(dir, "more")]));
   assert.equal(arrival().status, "matching");
   session.cancelLookups();
   open();
-  await third;
+  await adding;
+  await session.settled();
   assert.deepEqual([arrival().status, arrival().chosen, arrival().files.length], ["confirmed", 0, 2]);
   assert.match(arrival().reason, /Search to refresh/);
 });
@@ -602,6 +619,7 @@ test("a group can read its files in an alternate order", async (t) => {
     planner: { createPlan, applyPlan: (plan) => applyPlan(plan, path.join(dir, ".journals")) },
   });
   await session.addFiles(await scanPaths([dir]));
+  await session.settled();
   const group = () => session.state().groups[0]!;
   const names = () => group().files.map((file) => file.target?.split(" - ").slice(1).join(" - "));
   assert.deepEqual(group().orderings, [{ id: "0000beef0001", name: "Disc set · DVD" }]);
@@ -623,6 +641,7 @@ test("a group can read its files in an alternate order", async (t) => {
   // Choosing a show again starts from aired order.
   await session.setOrdering(group().key, "0000beef0001", false);
   await session.search(group().key, { query: "Severance", kind: "tv" });
+  await session.settled();
   assert.equal(group().ordering, null);
 });
 
@@ -652,6 +671,7 @@ test("files named by air date are matched to their episode and can be overridden
     planner: { createPlan, applyPlan: (plan) => applyPlan(plan, path.join(dir, ".journals")) },
   });
   await session.addFiles(await scanPaths([dir]));
+  await session.settled();
   const group = () => session.state().groups[0]!;
   assert.equal(group().parsedTitle, "Daily");
   assert.deepEqual(
@@ -709,6 +729,7 @@ test("a fansub release is found under its English title, with Kitsu's own entry 
   };
   const session = make({ animeSeasons: true });
   await session.addFiles(await scanPaths([dir]));
+  await session.settled();
   const group = () => session.state().groups[0]!;
   assert.equal(group().status, "suggested");
   assert.equal(group().candidates[0]!.title, "Frieren: Beyond Journey's End");
@@ -742,6 +763,7 @@ test("a fansub release is found under its English title, with Kitsu's own entry 
   assert.equal(DEFAULT_SETTINGS.animeSeasons, false);
   const unmapped = make();
   await unmapped.addFiles(await scanPaths([dir]));
+  await unmapped.settled();
   await unmapped.choose(unmapped.state().groups[0]!.key, 1);
   assert.equal(unmapped.state().groups[0]!.candidates[1]!.provider, "kitsu");
   assert.equal(unmapped.state().groups[0]!.numberingChoice, false);
@@ -750,6 +772,7 @@ test("a fansub release is found under its English title, with Kitsu's own entry 
   asked.length = 0;
   const off = make({ animeTitles: false });
   await off.addFiles(await scanPaths([dir]));
+  await off.settled();
   assert.deepEqual(
     [off.state().groups[0]!.status, off.state().groups[0]!.candidates.map((item) => item.provider)],
     ["review", ["kitsu"]],
@@ -782,6 +805,7 @@ test("TVmaze joins a lookup TMDB is sure of only when asked, and a source that f
     planner: { createPlan, applyPlan: (plan) => applyPlan(plan, path.join(dir, ".journals")) },
   });
   await session.addFiles(await scanPaths([dir]));
+  await session.settled();
   const group = () => session.state().groups[0]!;
   // TMDB is sure, so TVmaze, which allows few calls, was not asked.
   assert.deepEqual(group().candidates.map((item) => [item.provider, item.year]), [["tmdb", 2022]]);
@@ -793,6 +817,7 @@ test("TVmaze joins a lookup TMDB is sure of only when asked, and a source that f
   // A search the person asks for asks every source. TVmaze's listing of the same show is not
   // a rival, so the match is still suggested.
   await session.search(group().key, { query: "Severance", kind: "tv" });
+  await session.settled();
   assert.deepEqual(
     group().candidates.map((item) => [item.provider, item.year]),
     [["tmdb", 2022], ["tvmaze", 2022], ["tvmaze", 2006]],
@@ -801,10 +826,12 @@ test("TVmaze joins a lookup TMDB is sure of only when asked, and a source that f
 
   // Searched as anime, it stays a show and Kitsu joins the sources.
   await session.search(group().key, { query: "Severance", kind: "anime" });
+  await session.settled();
   assert.deepEqual([group().anime, group().kind, group().status, kitsuAsked], [true, "tv", "suggested", 1]);
   assert.match(group().reason, /Kitsu could not be searched, so its results are missing\./);
   kitsuDown = false;
   await session.search(group().key, { query: "Severance", kind: "tv" });
+  await session.settled();
   assert.deepEqual([group().anime, kitsuAsked], [false, 1]);
   assert.doesNotMatch(group().reason, /could not be searched/);
 });
@@ -851,6 +878,7 @@ test("updates carry only what changed, and a burst of changes goes out as one", 
   const keyOf = (title: string) => session.state().groups.find((g) => g.parsedTitle === title)!.key;
 
   await session.addFiles(await scanPaths([dir]));
+  await session.settled();
   await settle();
   assert.deepEqual(window, session.state());
   // The first update gave the order and the lists; later ones leave them out.
@@ -905,6 +933,7 @@ test("correcting numbers and leaving a file out return once the window has the r
     defer: (flush) => setTimeout(flush, 16),
   });
   await session.addFiles(await scanPaths([dir]));
+  await session.settled();
   for (let tries = 0; tries < 200 && JSON.stringify(window) !== JSON.stringify(session.state()); tries++)
     await new Promise((resolve) => setTimeout(resolve, 5));
   const shown = () => window.groups[0]!.files.find((file) => file.source.endsWith("E09.mkv"))!;
@@ -955,6 +984,7 @@ test("a change to many groups is described a slice at a time and sent once, as t
     while (updates.length < count) await new Promise((resolve) => setTimeout(resolve, 1));
   };
   await session.addFiles(await scanPaths([dir]));
+  await session.settled();
   // Each slice waits on a timer, which on Windows can take 15 ms or more: wait for the window to
   // catch up rather than for a fixed time.
   for (let tries = 0; tries < 200 && JSON.stringify(window) !== JSON.stringify(session.state()); tries++)
@@ -1023,6 +1053,7 @@ test("sibling import folders whose names start alike are told apart in the previ
   await session.addFiles(
     await scanPaths([path.join(dir, "Arrival"), path.join(dir, "Arrival 2")]),
   );
+  await session.settled();
   await fs.mkdir(path.join(dir, "library"));
   for (const title of ["Arrival", "Solaris"])
     session.setDestination(group(title).key, path.join(dir, "library"));
@@ -1097,6 +1128,7 @@ test("a file's group is found from the index after merges, splits and removals",
   const severance = group("Severance").key;
   const moved = group("Severence").files[0]!.id;
   await session.moveFiles([moved], severance);
+  await session.settled();
 
   // Excluding the moved file must mark its new group, not the one it came from.
   session.exclude(moved, true);
@@ -1114,6 +1146,7 @@ test("a file's group is found from the index after merges, splits and removals",
 
   // Split it back out: the index follows it into the group of its own.
   const split = await session.moveFiles([moved], null);
+  await session.settled();
   assert.notEqual(split, severance);
   session.exclude(moved, true);
   assert.equal(
@@ -1150,6 +1183,7 @@ async function restart(dir: string, saved: SavedQueue, settings: Partial<AppSett
   });
   const scan = await scanSaved([...saved.groups.flatMap((group) => group.files), ...saved.skipped]);
   const report = await session.restore(saved, scan);
+  await session.settled();
   const group = (title: string) => session.state().groups.find((g) => g.parsedTitle === title)!;
   return { session, report, group };
 }
@@ -1172,6 +1206,7 @@ test("the queue's choices are saved and come back after a restart", async (t) =>
   // Solaris has two equal results; the person chooses the 2002 film.
   await session.choose(group("Solaris").key, 1);
   await session.include(session.state().skipped[0]!.id);
+  await session.settled();
   // Arrival is suggested and not confirmed, so only its files are saved.
   assert.equal(group("Arrival").status, "suggested");
 
@@ -1235,8 +1270,10 @@ test("a restore into a queue that has the same group keeps both, and skips files
   const saved = throughDisk(session);
   session.remove(group("Severance").key);
   await session.addFiles(await scanPaths([path.join(dir, "Severance.S01E01.mkv")]));
+  await session.settled();
   const scan = await scanSaved(saved.groups[0]!.files);
   const report = await session.restore(saved, scan);
+  await session.settled();
   assert.deepEqual([report.files, report.missing], [1, []]);
   const groups = session.state().groups;
   assert.deepEqual(

@@ -196,7 +196,10 @@ async function run(library: Library, base: string) {
       return { value, elapsed, blocked: delay.max / 1e6 };
     };
 
-    const imported = await phase(async () => session.addFiles(await scanPaths([media])));
+    const imported = await phase(async () => {
+      await session.addFiles(await scanPaths([media]));
+      await session.settled();
+    });
     // Let the last update of the run go out before counting: it is built a slice at a time,
     // so wait until one has come and none has followed for 100 ms.
     for (let seen = -1; !pushes || seen !== pushes; ) {
@@ -234,6 +237,7 @@ async function run(library: Library, base: string) {
       defer: (flush) => flush(),
     });
     await quiet.addFiles(await scanPaths([media]));
+    await quiet.settled();
     const queued = quiet.state().groups;
     const everything = queued.flatMap((group) => group.files.map((file) => file.id));
     // Only the merge is timed: the import that filled this session is measured above.

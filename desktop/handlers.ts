@@ -441,7 +441,7 @@ export async function registerHandlers(options: HandlerOptions): Promise<Setting
   register("setToken", async (token) => {
     const sources = await keys.setToken(text(token, "token"));
     // Groups that could not be looked up without a token get another try.
-    if (sources.tmdb !== "none") void session.retryUnmatched();
+    if (sources.tmdb !== "none") session.retryUnmatched();
     return sources;
   });
   register("setTvdbKey", (key, pin) => keys.setTvdbKey(text(key, "key"), text(pin, "PIN")));
