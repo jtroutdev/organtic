@@ -187,7 +187,6 @@ async function start() {
   const control = await registerHandlers({
     ipc: ipcMain,
     dialogs: {
-      showMessageBox: (options) => dialog.showMessageBox(mainWindow!, options),
       showOpenDialog: (options) => dialog.showOpenDialog(mainWindow!, options),
     },
     shell,
@@ -214,8 +213,8 @@ async function start() {
       height: 900,
       minWidth: 840,
       minHeight: 650,
-      // --color-background in sRGB hex: this option does not take oklch.
-      backgroundColor: "#0e0c19",
+      // --color-surface-item in dark, in sRGB hex: this option does not take oklch.
+      backgroundColor: "#0f0f14",
       title: "Organtic",
       webPreferences: {
         // Sandboxed preload scripts must be CommonJS, so this one is not compiled.

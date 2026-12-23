@@ -8,10 +8,12 @@ import type {
   QueueState,
   QueueUpdate,
   BatchProgress,
+  Reading,
   SearchRequest,
   SourcesState,
   TrackNumbers,
 } from "./types.ts";
+import type { BatchResult } from "./batch.ts";
 import type { RestoreReport, SavedQueueSummary } from "./savedQueue.ts";
 
 export type ReferenceKey =
@@ -65,8 +67,15 @@ export interface MediaApi {
   /** How far a running batch or undo has got, a few times a second while it runs. */
   onProgress(listener: (progress: BatchProgress) => void): void;
   /**
+   * How far adding or restoring files has got, a few times a second from when the system's picker
+   * closes. An import ends with a report that has `added`; one that was stopped or failed, and a
+   * restore, end with null. Looking up what was added goes on after that.
+   */
+  onReading(listener: (reading: Reading | null) => void): void;
+  /**
    * Stops the running batch or undo once the operation in hand is finished. What was done is
-   * recorded, and History can put it back.
+   * recorded, and History can put it back. While files are being added it stops reading them
+   * instead, and none are added; a restore is not stopped.
    */
   stop(): Promise<void>;
   addFiles(): Promise<void>;
@@ -102,16 +111,15 @@ export interface MediaApi {
   /** Puts a group back in the folder its files were added from. */
   resetDestination(key: string): Promise<void>;
   preview(): Promise<PreviewState>;
-  apply(
-    planId: string,
-  ): Promise<{ canceled?: boolean; completed?: number; warnings?: string[] }>;
+  /** Applies the plan shown. Throws only when nothing was changed. */
+  apply(planId: string): Promise<BatchResult>;
   /** Every batch, newest first, without its changes. */
   history(): Promise<BatchSummary[]>;
   /** What became of each change of one batch. */
   batch(batchId: string): Promise<BatchChange[]>;
-  undo(batchId: string): Promise<{ canceled?: boolean }>;
-  /** Asks first, then removes a finished or undone batch from History; it can no longer be undone. */
-  removeBatch(batchId: string): Promise<{ canceled?: boolean }>;
+  undo(batchId: string): Promise<object>;
+  /** Removes a finished or undone batch from History; it can no longer be undone. The page asks first. */
+  removeBatch(batchId: string): Promise<object>;
   saveSettings(settings: AppSettings): Promise<AppSettings>;
   /** An empty token removes the stored one. */
   setToken(token: string): Promise<SourcesState>;

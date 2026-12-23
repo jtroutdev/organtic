@@ -1,4 +1,6 @@
 <script setup lang="ts" generic="T extends string">
+import { vTip } from "../tip.ts";
+
 const props = defineProps<{
   /** A step that is `open` can be gone to; `count` is shown after its label. */
   steps: readonly {
@@ -22,7 +24,8 @@ const opens = (step: { id: T | null; open: boolean }, index: number): step is { 
   !props.held && !!step.id && (index + 1 === props.at ? !!props.away : step.open);
 </script>
 
-<!-- A finished or reachable step is a button; the rest are plain text, as is the step on screen. -->
+<!-- A finished or reachable step is a button; the rest are plain text, as is the step on screen.
+     From another page, the step the wizard is on is the way back to it. -->
 <template>
   <nav class="steps" aria-label="Progress">
     <ol>
@@ -31,8 +34,9 @@ const opens = (step: { id: T | null; open: boolean }, index: number): step is { 
         <li>
           <component
             :is="opens(step, index) ? 'button' : 'span'"
+            v-tip.clipped="step.label"
             class="step"
-            :class="{ done: index + 1 < at, at: index + 1 === at }"
+            :class="{ done: index + 1 < at, at: index + 1 === at, back: away && index + 1 === at && !held }"
             :type="opens(step, index) ? 'button' : undefined"
             :aria-current="index + 1 === at && !away ? 'step' : undefined"
             @click="opens(step, index) && $emit('go', step.id)"
@@ -54,9 +58,9 @@ const opens = (step: { id: T | null; open: boolean }, index: number): step is { 
               </svg>
               <template v-else>{{ index + 1 }}</template>
             </span>
-            <span class="sr-only">{{ index + 1 < at ? "Finished: " : "" }}</span
-            >{{ step.label
-            }}<span v-if="step.count !== null" class="n"
+            <span class="sr-only">{{ index + 1 < at ? "Finished: " : away && index + 1 === at ? "Back to " : "" }}</span
+            ><span class="word">{{ step.label }}</span
+            ><span v-if="step.count !== null" class="n"
               >{{ step.count }}<span class="sr-only">{{ step.unit }}</span></span
             >
           </component>
@@ -68,16 +72,26 @@ const opens = (step: { id: T | null; open: boolean }, index: number): step is { 
 
 <style scoped>
 .steps ol{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-dense);list-style:none;padding:0}
-.join{width:var(--size-badge);height:1px;background:var(--color-outline)}
-.step{display:inline-flex;align-items:center;gap:var(--space-nested);height:var(--size-control);padding:0 var(--space-sm);border:0;border-radius:var(--radius-md);background:none;color:var(--color-on-surface-muted);font:var(--font-label-lg);white-space:nowrap}
-button.step:hover{color:var(--color-on-surface);background-image:linear-gradient(var(--color-hover) 0 0)}
-button.step:active{background-image:linear-gradient(var(--color-pressed) 0 0)}
-.step.done,.step.at{color:var(--color-on-surface)}
-.step.at{font-weight:600}
-.badge{display:inline-grid;place-items:center;flex:none;width:var(--size-badge);height:var(--size-badge);border:1px solid var(--color-outline);border-radius:var(--radius-full);font:var(--font-code-sm)}
-.step.done .badge{background:var(--color-success-soft);border-color:transparent;color:var(--color-success)}
-.step.at .badge{background:var(--color-primary);border-color:var(--color-primary);color:var(--color-on-primary)}
-.n{font:var(--font-code-sm);color:var(--color-on-surface-muted)}
+.join{width:var(--size-badge);height:1px;background:var(--color-outline-control)}
+.step{display:inline-flex;align-items:center;gap:var(--space-nested);height:var(--size-control);padding:0 var(--space-sm);border:0;border-radius:var(--radius-md);background:none;color:var(--color-text-quiet);font:var(--font-label);white-space:nowrap}
+button.step:hover{color:var(--color-text-main);background-image:linear-gradient(var(--color-tint-choice) 0 0)}
+button.step:active{background-image:linear-gradient(var(--color-tint-action) 0 0)}
+.step.done,.step.at{color:var(--color-text-main)}
+/* Seen from History or Settings, the step the wizard is on is the way back, and looks like the
+   button it is. The edge is drawn inside, so the steps keep their places. */
+.step.back{box-shadow:inset 0 0 0 1px var(--color-outline-control)}
+.step.back:hover{box-shadow:inset 0 0 0 1px var(--color-outline-action)}
+.badge{display:inline-grid;place-items:center;flex:none;width:var(--size-badge);height:var(--size-badge);border:1px solid var(--color-outline-control);border-radius:var(--radius-full);font:var(--font-code)}
+.step.done .badge{background:var(--color-success);border-color:transparent;color:var(--color-on-success)}
+.step.at .badge{background:var(--color-action);border-color:var(--color-action);color:var(--color-on-action)}
+.n{font:var(--font-code)}
+/* Too narrow for four names: the step the wizard is on keeps its name, and the others are their
+   badges, with the name for a screen reader and in a note. */
+@media (max-width:600px){
+  .step:not(.at){padding:0 var(--space-xs)}
+  .step:not(.at) .n{display:none}
+  .step:not(.at) .word{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+}
 @media (forced-colors:active){
   .step[aria-current]{outline:2px solid Highlight;outline-offset:-2px}
 }

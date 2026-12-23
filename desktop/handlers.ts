@@ -1,8 +1,6 @@
 import * as fs from "node:fs/promises";
 import path from "node:path";
 import type {
-  MessageBoxOptions,
-  MessageBoxReturnValue,
   OpenDialogOptions,
   OpenDialogReturnValue,
 } from "electron";
@@ -20,9 +18,10 @@ import {
 } from "../core/files.ts";
 import type { HistoryCache } from "../core/files.ts";
 import type { Session } from "../core/session.ts";
+import { byPerson } from "../core/batch.ts";
 import { mergeSettings, stepZoom, type ZoomStep } from "../core/settings.ts";
 import type { MediaApi } from "../core/api.ts";
-import type { AppSettings } from "../core/types.ts";
+import type { AppSettings, Reading } from "../core/types.ts";
 import type { AppLog } from "./appLog.ts";
 import type { BatchKind, ExitGuard } from "./exitGuard.ts";
 import type { Keys } from "./keys.ts";
@@ -61,7 +60,6 @@ export type AppWindow = {
 
 /** Dialogs, already tied to the window. */
 export type Dialogs = {
-  showMessageBox(options: MessageBoxOptions): Promise<MessageBoxReturnValue>;
   showOpenDialog(options: OpenDialogOptions): Promise<OpenDialogReturnValue>;
 };
 
@@ -100,7 +98,7 @@ export type HandlerOptions = {
 // argument is checked here before it is passed on, and the session and core check their own
 // invariants again: the browser preview drives the same core without this boundary.
 type Handlers = {
-  [K in Exclude<keyof MediaApi, "desktop" | "onQueue" | "onProgress" | "onSettings" | "addDropped">]: MediaApi[K];
+  [K in Exclude<keyof MediaApi, "desktop" | "onQueue" | "onProgress" | "onReading" | "onSettings" | "addDropped">]: MediaApi[K];
 } & { addPaths(paths: string[]): Promise<void> };
 
 /** The file the last folder used is kept in, in the user data folder. */
@@ -176,19 +174,6 @@ export async function registerHandlers(options: HandlerOptions): Promise<Setting
     if (typeof value !== "string") throw new Error(`That ${what} could not be read.`);
     return value;
   };
-  const confirmDialog = async (title: string, message: string, detail: string, action: string) => {
-    const response = await dialogs.showMessageBox({
-      type: "question",
-      title,
-      message,
-      detail,
-      buttons: ["Cancel", action],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true,
-    });
-    return response.response === 1;
-  };
   // The file browser reopens where it was last used: beside the folder picked, or in the folder
   // the files were picked from.
   const lastFolderFile = path.join(userData, LAST_FOLDER_FILE);
@@ -210,6 +195,44 @@ export async function registerHandlers(options: HandlerOptions): Promise<Setting
       // Still remembered until the app closes.
     }
   }
+  /** Tells the window how far reading files has got, about ten times a second. */
+  const tellReading = (reading: Reading | null) => options.window()?.webContents.send("media:reading", reading);
+  const countReading = (total?: number) => {
+    let sent = Date.now();
+    tellReading({ files: 0, ...(total === undefined ? {} : { total }) });
+    return (files: number) => {
+      const now = Date.now();
+      if (now - sent < 100) return;
+      sent = now;
+      tellReading({ files, ...(total === undefined ? {} : { total }) });
+    };
+  };
+  /** The imports being read, for Stop to end. */
+  const imports = new Set<AbortController>();
+  /**
+   * Reads the files under the paths and puts them in the queue. Stop lets go at once, though a
+   * slow drive may still be answering, and then nothing is added.
+   */
+  async function take(paths: string[]) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    imports.add(controller);
+    let last: Reading | null = null;
+    let adding: Promise<void>;
+    try {
+      const count = countReading();
+      const stopped = new Promise<null>((resolve) => signal.addEventListener("abort", () => resolve(null)));
+      const onFound = (files: number) => signal.aborted || count(files);
+      const scan = await Promise.race([scanPaths(paths, { audio: true, signal, onFound }), stopped]);
+      if (!scan) return;
+      last = { files: scan.files.length, added: session.fresh(scan.files).length, unread: scan.unread.length };
+      adding = session.addFiles(scan);
+    } finally {
+      imports.delete(controller);
+      tellReading(last);
+    }
+    await adding;
+  }
   async function pick(folder: boolean) {
     const result = await dialogs.showOpenDialog({
       title: folder ? "Add a media folder" : "Add media files",
@@ -227,7 +250,7 @@ export async function registerHandlers(options: HandlerOptions): Promise<Setting
     });
     if (result.canceled) return;
     if (result.filePaths[0]) await remember(result.filePaths[0]);
-    await session.addFiles(await scanPaths(result.filePaths, { audio: true }));
+    await take(result.filePaths);
   }
 
   register("load", async () => {
@@ -246,32 +269,37 @@ export async function registerHandlers(options: HandlerOptions): Promise<Setting
   register("restoreQueue", async () => {
     const saved = options.queue?.take();
     if (!saved) throw new Error("There is no saved queue to restore.");
-    // Every saved path is found again as an import would find it; nothing is taken on trust.
-    const scan = await scanSaved([...saved.groups.flatMap((group) => group.files), ...saved.skipped]);
-    const found = new Set(scan.files.map((file) => file.path));
-    // A chosen folder is checked as it was when it was chosen: it is there, and on the same
-    // drive as the group's files. One that is not is dropped, and said.
-    const destinations: string[] = [];
-    for (const group of saved.groups) {
-      if (group.destination === undefined) continue;
-      let chosen: string | undefined;
-      try {
-        if (path.isAbsolute(group.destination)) {
-          const real = await fs.realpath(group.destination);
-          const files = group.files.map((file) => file.path).filter((file) => found.has(file));
-          if ((await fs.stat(real)).isDirectory() && (await onSameDrive(real, files))) chosen = real;
+    try {
+      // Every saved path is found again as an import would find it; nothing is taken on trust.
+      const entries = [...saved.groups.flatMap((group) => group.files), ...saved.skipped];
+      const scan = await scanSaved(entries, { onFound: countReading(entries.length) });
+      const found = new Set(scan.files.map((file) => file.path));
+      // A chosen folder is checked as it was when it was chosen: it is there, and on the same
+      // drive as the group's files. One that is not is dropped, and said.
+      const destinations: string[] = [];
+      for (const group of saved.groups) {
+        if (group.destination === undefined) continue;
+        let chosen: string | undefined;
+        try {
+          if (path.isAbsolute(group.destination)) {
+            const real = await fs.realpath(group.destination);
+            const files = group.files.map((file) => file.path).filter((file) => found.has(file));
+            if ((await fs.stat(real)).isDirectory() && (await onSameDrive(real, files))) chosen = real;
+          }
+        } catch {
+          // Gone, or not readable: dropped below.
         }
-      } catch {
-        // Gone, or not readable: dropped below.
+        if (chosen !== undefined) group.destination = chosen;
+        else {
+          delete group.destination;
+          destinations.push(group.match?.candidate.title ?? (group.parsedTitle || group.query));
+        }
       }
-      if (chosen !== undefined) group.destination = chosen;
-      else {
-        delete group.destination;
-        destinations.push(group.match?.candidate.title ?? (group.parsedTitle || group.query));
-      }
+      const report = await session.restore(saved, scan);
+      return { ...report, destinations };
+    } finally {
+      tellReading(null);
     }
-    const report = await session.restore(saved, scan);
-    return { ...report, destinations };
   });
   register("addFiles", () => pick(false));
   register("addFolder", () => pick(true));
@@ -282,7 +310,7 @@ export async function registerHandlers(options: HandlerOptions): Promise<Setting
       paths.some((item) => typeof item !== "string" || !path.isAbsolute(item))
     )
       throw new Error("Those files could not be added.");
-    await session.addFiles(await scanPaths(paths, { audio: true }));
+    await take(paths);
   });
   register("search", (key, request) => session.search(text(key, "group"), request));
   register("choose", (key, index) => session.choose(text(key, "group"), index));
@@ -353,14 +381,20 @@ export async function registerHandlers(options: HandlerOptions): Promise<Setting
       options.window()?.webContents.send("media:progress", { kind, done, total });
     };
   };
-  register("stop", async () => guard.stop());
+  register("stop", async () => {
+    if (imports.size) imports.forEach((controller) => controller.abort());
+    else guard.stop();
+  });
   register("apply", (id) =>
     guard.run("apply", async (signal) => {
       const plan = session.pending(text(id, "preview"));
       // No dialog asks again: Preview is the confirmation, and the window holds still once
       // Apply is pressed, so a second press cannot start another batch.
       if (!plan) throw new Error("The queue changed. Open Preview again first.");
-      return await session.apply(id, signal, progressOf("apply"));
+      const result = await session.apply(id, signal, progressOf("apply"));
+      // The batch began, so it returns; what cut it short is still a failure worth a line in the log.
+      if (result.stopped && !byPerson(result.stopped)) log.error("apply", new Error(result.stopped));
+      return result;
     }),
   );
   // Records that have not changed since History last opened are not read again. On the first
@@ -374,26 +408,12 @@ export async function registerHandlers(options: HandlerOptions): Promise<Setting
   register("batch", (id) => batchChanges(text(id, "batch"), journalDir));
   register("removeBatch", async (id) => {
     if (guard.busy) throw new Error("A batch is running. Remove this one once it has finished.");
-    const confirmed = await confirmDialog(
-      "Remove this batch from History?",
-      "Remove the record of this batch?",
-      "It can no longer be undone from Organtic. No media file is moved or changed.",
-      "Remove from History",
-    );
-    if (!confirmed) return { canceled: true };
     await removeBatch(text(id, "batch"), journalDir);
     return {};
   });
   register("undo", (id) =>
     guard.run("undo", async (signal) => {
       const batchId = text(id, "batch");
-      const confirmed = await confirmDialog(
-        "Undo this batch?",
-        "Restore the original names and locations?",
-        "Folders and metadata files the batch created are removed only if they are unchanged. Undo stops at any conflict.",
-        "Undo batch",
-      );
-      if (!confirmed || signal.aborted) return { canceled: true };
       // Files still queued under a folder that got its old name back are followed there,
       // also when the undo stopped part-way.
       try {

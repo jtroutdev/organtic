@@ -46,6 +46,8 @@ contextBridge.exposeInMainWorld("organtic", {
     ipcRenderer.on("media:queue", (_event, update) => listener(update)),
   onProgress: (/** @type {(progress: unknown) => void} */ listener) =>
     ipcRenderer.on("media:progress", (_event, progress) => listener(progress)),
+  onReading: (/** @type {(reading: unknown) => void} */ listener) =>
+    ipcRenderer.on("media:reading", (_event, reading) => listener(reading)),
   onSettings: (/** @type {(settings: unknown) => void} */ listener) =>
     ipcRenderer.on("media:settings", (_event, settings) => listener(settings)),
   // Paths come only from real dropped files; the page cannot name a path itself.

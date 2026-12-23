@@ -144,6 +144,30 @@ test("recovery does not overwrite an occupied original path", async (t) => {
   );
   assert.equal(await fs.readFile(f.source, "utf8"), "new file");
 });
+test("a scan counts what it finds, finds the same with nobody listening, and ends when it is asked to", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "organtic-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  for (const name of ["a.mkv", "b.mkv", "c.mkv", "notes.txt"]) await fs.writeFile(path.join(dir, name), name);
+  const counts: number[] = [];
+  const heard = await scanPaths([dir], { onFound: (files) => void counts.push(files) });
+  assert.deepEqual(counts, [1, 2, 3]);
+  assert.deepEqual((await scanPaths([dir])).files.map((file) => file.name), heard.files.map((file) => file.name));
+  const controller = new AbortController();
+  const found: number[] = [];
+  await assert.rejects(
+    scanPaths([dir], {
+      signal: controller.signal,
+      onFound: (files) => {
+        found.push(files);
+        controller.abort();
+      },
+    }),
+    { name: "AbortError" },
+  );
+  // It ends at the next file, and what it had found is not handed over.
+  assert.deepEqual(found, [1]);
+});
+
 test("scanner excludes symlinks and unrelated files", async (t) => {
   const f = await fixture(t);
   await fs.writeFile(path.join(f.dir, "notes.txt"), "skip");
@@ -195,7 +219,7 @@ test("a second copy of a film is named as another version and shares the written
   ]);
   assert.deepEqual(
     plan.previews.map((item) => item.changes[0]!.note),
-    [undefined, 'named as another version of "Arrival.2016.1080p.mkv"'],
+    [undefined, 'Named as another version of "Arrival.2016.1080p.mkv".'],
   );
   // The lesser copy's own NFO follows it; the order the files are given in does not matter.
   await fs.writeFile(path.join(f.dir, "Arrival.2016.720p.nfo"), "its own metadata");
@@ -493,7 +517,7 @@ test("copies of one episode are named as versions, the best keeping the plain na
     twins.previews.map((item) => [path.basename(item.target), item.changes[0]!.note]),
     [
       ["Severance (2022) - S01E01 - One.mkv", undefined],
-      ["Severance (2022) - S01E01 - One - Copy 2.mkv", 'likely an exact duplicate of "Severance.S01E01.mkv"'],
+      ["Severance (2022) - S01E01 - One - Copy 2.mkv", 'Likely an exact duplicate of "Severance.S01E01.mkv".'],
     ],
   );
   const season = "Severance (2022)/Season 01";
@@ -537,7 +561,7 @@ test("falls back to a guarded rename where hard links are unsupported", async (t
     },
     rename: fs.rename,
   };
-  await assert.rejects(applyPlan(again, f.journals, racing), /already exists/);
+  assert.match((await applyPlan(again, f.journals, racing)).stopped ?? "", /already exists/);
   assert.equal(await fs.readFile(occupied, "utf8"), "someone else's file");
   assert.equal(await fs.readFile(f.source, "utf8"), "untouched video bytes");
 });
@@ -651,8 +675,8 @@ test("downloads posters and backdrops into title folders without replacing or fa
   const result = await applyPlan(plan, lib.journals, io);
   assert.equal(requested.length, 4);
   assert.deepEqual(result.warnings, [
-    "poster.jpg: The image source returned HTTP 404.",
-    "fanart.png: The source did not return an image.",
+    { name: "poster.jpg", reason: "The image source returned HTTP 404." },
+    { name: "fanart.png", reason: "The source did not return an image." },
   ]);
   // Every rename still happened, and only the two good images were saved.
   assert.equal(result.completed, plan.operations.length - 2);
@@ -1264,22 +1288,22 @@ test("an image is saved only when its own first bytes say what it is", async (t)
   const lying = await run(() =>
     new Response("<html>not an image at all</html>", { headers: { "content-type": "image/jpeg" } }),
   );
-  assert.deepEqual(lying.warnings, ["poster.jpg: The source did not return an image."]);
+  assert.deepEqual(lying.warnings, [{ name: "poster.jpg", reason: "The source did not return an image." }]);
   assert.equal(lying.saved, null);
 
   // A real image, but not the kind the name it would be saved under says: refused.
   const wrong = await run(() => image("png", "image/jpeg"));
-  assert.match(wrong.warnings[0]!, /returned a PNG image for a \.jpg file/);
+  assert.match(wrong.warnings[0]!.reason, /returned a PNG image for a \.jpg file/);
   assert.equal(wrong.saved, null);
 
   // Too short to tell: refused rather than guessed at.
   const stub = await run(() => new Response(Buffer.from([0xff, 0xd8]), { headers: { "content-type": "image/jpeg" } }));
-  assert.deepEqual(stub.warnings, ["poster.jpg: The source did not return an image."]);
+  assert.deepEqual(stub.warnings, [{ name: "poster.jpg", reason: "The source did not return an image." }]);
   assert.equal(stub.saved, null);
 
   // Empty: refused.
   const empty = await run(() => new Response("", { headers: { "content-type": "image/jpeg" } }));
-  assert.deepEqual(empty.warnings, ["poster.jpg: The source did not return an image."]);
+  assert.deepEqual(empty.warnings, [{ name: "poster.jpg", reason: "The source did not return an image." }]);
   assert.equal(empty.saved, null);
 });
 

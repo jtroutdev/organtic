@@ -41,15 +41,17 @@ const chosen = computed(() =>
       plain
       :current="current"
       :tone="STATUS[item.status][0]"
+      :busy="item.status === 'matching'"
+      :by="chosen?.album?.artist"
       :note="STATUS[item.status][1]"
       :count="item.files.length"
-      unit="files"
+      unit="file"
       :alert="problems ? plural(problems, 'problem') : ''"
       @click="$emit('open', $event)"
     >
       <template v-if="chosen">
         {{ chosen.title }}
-        <span class="muted">({{ chosen.year ?? "year unknown" }})</span>
+        <span class="supporting">({{ chosen.year ?? "year unknown" }})</span>
       </template>
       <template v-else>{{ item.parsedTitle || "Unnamed" }}</template>
     </ListItem>
@@ -60,8 +62,8 @@ const chosen = computed(() =>
 /* A list item with a tick box beside it; the row takes over the item's rule, background and
    selected edge. Rows out of sight are not drawn; until one has been, it takes a list item's
    height. */
-.tickrow{display:grid;grid-template-columns:auto minmax(0,1fr);border-bottom:1px solid var(--color-outline-subtle);content-visibility:auto;contain-intrinsic-size:auto var(--size-list-item)}
+.tickrow{display:grid;grid-template-columns:auto minmax(0,1fr);border-bottom:1px solid var(--color-outline-area);content-visibility:auto;contain-intrinsic-size:auto var(--size-list-item)}
 .tickrow:hover{background-image:linear-gradient(var(--color-hover) 0 0)}
-.tickrow:has([aria-current="true"]){background-color:var(--color-accent-soft);outline:1px solid var(--color-accent);outline-offset:-1px}
+.tickrow:has([aria-current="true"]){--color-outline-control:var(--color-outline-control-strong);background-color:var(--color-here);outline:1px solid var(--color-here-edge);outline-offset:-1px}
 .pick{padding-left:var(--space-surface)}
 </style>

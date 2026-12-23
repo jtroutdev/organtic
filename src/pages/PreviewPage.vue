@@ -1,23 +1,32 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import type { PreviewItem } from "../../core/types.ts";
+import { byPerson } from "../../core/batch.ts";
+import { commonFolder, separatorOf } from "../../core/paths.ts";
+import type { PreviewGroup, PreviewItem } from "../../core/types.ts";
+import type { Tone } from "../tone.ts";
 import ActionButton from "../components/ActionButton.vue";
 import GroupHeading from "../components/GroupHeading.vue";
-import IssueText from "../components/IssueText.vue";
+import InlineAsk from "../components/InlineAsk.vue";
 import { BATCH_OPTIONS, type BatchOption } from "../../core/settings.ts";
+import ItemHeader from "../components/ItemHeader.vue";
+import PaneBar from "../components/PaneBar.vue";
+import PaneSection from "../components/PaneSection.vue";
 import ListItem from "../components/ListItem.vue";
+import NavTab from "../components/NavTab.vue";
 import NoticeBanner from "../components/NoticeBanner.vue";
 import OptionsMenu from "../components/OptionsMenu.vue";
-import PageHeading from "../components/PageHeading.vue";
+import PageArea from "../components/PageArea.vue";
 import ProgressBar from "../components/ProgressBar.vue";
-import SkeletonBlock from "../components/SkeletonBlock.vue";
 import SplitView from "../components/SplitView.vue";
+import StatusText from "../components/StatusText.vue";
 import StepFooter from "../components/StepFooter.vue";
 import SummaryStats from "../components/SummaryStats.vue";
-import SurfaceCard from "../components/SurfaceCard.vue";
-import TreeRow from "../components/TreeRow.vue";
+import ChangeRow from "../components/ChangeRow.vue";
+import InFolder from "../components/InFolder.vue";
+import NameRow from "../components/NameRow.vue";
 import { focusOn } from "../focus.ts";
-import { api, apply, confirmed, go, plural, run, saveSettings, stop, store } from "../store.ts";
+import { useHeld } from "../held.ts";
+import { api, apply, confirmed, go, plural, run, saveSettings, sentence, stop, store } from "../store.ts";
 
 const preview = computed(() => store.preview);
 // A batch is being applied: from the press of Apply until it returns, the page follows it and
@@ -27,7 +36,7 @@ const applying = computed(() => store.batch === "apply");
 const progress = computed(() => (store.progress?.kind === "apply" ? store.progress : null));
 // Apply stays where it was pressed and says how far the batch has got.
 const applyLabel = computed(() => {
-  if (!applying.value) return `Apply ${preview.value?.counts.operations} changes`;
+  if (!applying.value) return preview.value ? `Apply ${plural(preview.value.counts.operations, "change")}` : "Apply changes";
   if (store.stopping) return "Stopping";
   return progress.value ? `Applying ${progress.value.done} of ${progress.value.total}` : "Checking files";
 });
@@ -38,7 +47,11 @@ function stageOf(item: PreviewItem): Stage | null {
   const done = progress.value?.done ?? -1;
   return item.step < done ? "done" : item.step === done ? "now" : "waiting";
 }
-const STAGE_WORDS: Record<Stage, string> = { done: "Done", now: "Working", waiting: "" };
+/** What the end of a change's row says while the batch runs; nothing for one still to come. */
+function outcomeOf(item?: PreviewItem): [tone: Tone, label: string] | undefined {
+  const stage = item && stageOf(item);
+  return stage === "done" ? ["ok", "Done"] : stage === "now" ? ["off", "Working"] : undefined;
+}
 /** A group's changes: tags left as they are are said, but are not a change. */
 const changesOf = (items: PreviewItem[]) => items.filter((item) => item.kind !== "tags" || item.note === null);
 /** How many of a group's changes the batch has made. */
@@ -52,14 +65,16 @@ watch(
     const groups = preview.value?.groups ?? [];
     const now =
       groups.find((item) => item.items.some((change) => change.step === done)) ??
-      groups.findLast((item) => item.items.some((change) => change.step !== null && change.step < done));
+      groups.findLast((item) => item.items.some((change) => change.step !== null && change.step < done)) ??
+      // The first changes are the folders, which belong to no one group.
+      groups[0];
     if (now) store.previewSelected = now.key;
     await nextTick();
     for (const selector of ['.tree [data-stage="now"]', '[aria-current="true"]'])
       document.querySelector(selector)?.scrollIntoView({ block: "nearest" });
   },
 );
-// The outcome's buttons wait a moment before they respond: "Back to the queue" appears where
+// The outcome's buttons wait a moment before they respond: "Go to Matching" appears where
 // Apply was, and a click meant for Apply must not leave the page.
 const SETTLE_MS = 1000;
 const settled = ref(true);
@@ -75,10 +90,6 @@ watch(
 );
 // Stop asks once more before it ends the batch, so a stray click or key press cannot end it.
 const confirmingStop = ref(false);
-async function askStop() {
-  confirmingStop.value = true;
-  await focusOn("#apply-keep");
-}
 async function keepApplying() {
   confirmingStop.value = false;
   await focusOn("#apply-stop");
@@ -112,14 +123,33 @@ const hasProblem = (key: string) => {
   const group = preview.value?.groups.find((item) => item.key === key);
   return !!group && (group.problems.length > 0 || group.items.some((item) => item.problem));
 };
-const group = computed(() => {
-  const groups = preview.value?.groups ?? [];
-  return (
-    groups.find((item) => item.key === store.previewSelected) ??
-    groups.find((item) => hasProblem(item.key)) ??
-    groups[0]
-  );
+/** The selected group. With none, the pane shows the summary of them all. */
+const group = computed(() => preview.value?.groups.find((item) => item.key === store.previewSelected));
+const firstProblem = computed(() => preview.value?.groups.find((item) => hasProblem(item.key)));
+async function showFirstProblem() {
+  store.previewSelected = firstProblem.value?.key ?? null;
+  await focusOn(".pane");
+}
+/** What the bar over the pane says of the changes as a whole. */
+const working = useHeld(() => store.previewLoading);
+const standing = computed(() => {
+  if (working.value && !applying.value) return "Working out the new names";
+  if (!preview.value) return "";
+  if (!applying.value)
+    return `${preview.value.counts.operations} in ${plural(preview.value.groups.length, "group")}`;
+  if (store.stopping) return "Stopping after the file in hand. History can undo what was done.";
+  if (!progress.value) return "Checking every file first. Nothing has moved yet.";
+  return "Nothing here can be changed until they are made.";
 });
+/** Why Apply is off, said beside it, since the reason may be in a part not on screen. */
+const heldUp = computed(() => {
+  if (!preview.value?.blocked || applying.value) return "";
+  return clashes.value ? `${plural(clashes.value, "file")} cannot be renamed` : "See the summary";
+});
+/** The same for the button's own note, with the one reason the banner gives in the page's place. */
+const blocked = computed(() =>
+  applying.value ? undefined : heldUp.value || (api.desktop ? undefined : "Only the desktop app can rename files"),
+);
 /** The selected group as queued, which is where its destination is chosen. */
 const queued = computed(() =>
   store.queue.groups.find((item) => item.key === group.value?.key),
@@ -137,6 +167,41 @@ const clashes = computed(
       .length ?? 0,
 );
 
+/** Where a group stands. Nothing is green until it has been done. */
+function standOf(item: PreviewGroup): [tone: Tone, words: string] {
+  if (hasProblem(item.key)) return ["bad", "Needs attention"];
+  if (!applying.value) return ["off", "Ready"];
+  const all = changesOf(item.items);
+  const made = madeIn(all);
+  if (all.length && made === all.length) return ["ok", "Done"];
+  return ["off", made ? `${made} of ${all.length} made` : "Waiting"];
+}
+
+/** Each album's artist, as chosen in the queue. */
+const artists = computed(
+  () =>
+    new Map(
+      store.queue.groups.map((item) => [
+        item.key,
+        item.chosen === null ? undefined : item.candidates[item.chosen]?.album?.artist,
+      ]),
+    ),
+);
+/** How many of the group's tracks get album tags, said once over the list. */
+const tagged = computed(
+  () => (group.value?.items ?? []).filter((item) => item.kind === "tags" && item.note === null).length,
+);
+/** The folder every file of the group comes from, said once over the old names. */
+const oldFolder = computed(() =>
+  commonFolder((group.value?.items ?? []).flatMap((item) => (item.from && item.kind !== "tags" ? [item.from] : []))),
+);
+
+/** The folder the new names go in, unless the group's header names it already. */
+const newFolder = computed(() => {
+  const folder = (!shownAbove.value && group.value?.destination) || "";
+  return !folder || /[\\/]$/.test(folder) ? folder : folder + separatorOf(folder);
+});
+
 interface Row {
   depth: number;
   name: string;
@@ -147,6 +212,9 @@ interface Row {
   /** A track's tags, said on the track's own line rather than a line of their own. */
   tags?: PreviewItem;
 }
+/** What a row is, where nothing had a name before. */
+const whatOf = ({ item, isNew }: Row) =>
+  item ? (item.kind === "artwork" ? "downloaded artwork" : "new metadata file") : isNew ? "new folder" : "existing folder";
 /** The selected group's changes as an indented folder tree, folders before their contents. */
 const rows = computed<Row[]>(() => {
   const created = new Set(preview.value?.newFolders);
@@ -202,14 +270,14 @@ const stats = computed(() => {
     // A batch of only music says nothing of videos, and one of only video nothing of tracks.
     [counts.videos, `${one(counts.videos, "video", "videos")} moved`, !counts.audio],
     [counts.audio, `${one(counts.audio, "track", "tracks")} moved`],
-    [counts.subtitles, "subtitles", !counts.audio || !!counts.videos],
-    [counts.folders, "folders created", true],
+    [counts.subtitles, one(counts.subtitles, "subtitle", "subtitles"), !counts.audio || !!counts.videos],
+    [counts.folders, `${one(counts.folders, "folder", "folders")} created`, true],
     [counts.renamed, `${one(counts.renamed, "folder", "folders")} renamed`],
     [counts.removed, `empty ${one(counts.removed, "folder", "folders")} removed`],
     [counts.artwork, one(counts.artwork, "image", "images")],
     [counts.tags, `${one(counts.tags, "track", "tracks")} tagged`],
     [counts.untagged, "left untagged"],
-    [counts.metadata, "metadata files"],
+    [counts.metadata, one(counts.metadata, "metadata file", "metadata files")],
     [counts.left, `left where ${one(counts.left, "it is", "they are")}`],
   ];
   return all
@@ -227,301 +295,243 @@ async function toggle(key: string, box: HTMLInputElement) {
 <template>
   <div class="page" :aria-busy="loading">
     <template v-if="store.applied">
-      <div class="above">
-        <PageHeading title="Changes applied">
-          {{ store.applied.completed }} operations completed inside
-          <template v-if="store.applied.destinations.length === 1"
-            ><span class="mono">{{ store.applied.destinations[0] }}</span
-            >.</template
-          >
-          <template v-else>{{ store.applied.destinations.length }} folders.</template>
-        </PageHeading>
-        <NoticeBanner tone="ok"
-          >Everything moved. The original names are kept in History.</NoticeBanner
+      <PageArea label="Result">
+        <template #head><ItemHeader><h1 tabindex="-1">{{ !store.applied.stopped ? "Changes applied" : store.applied.completed ? "Stopped part-way" : "Nothing was changed" }}</h1></ItemHeader></template>
+        <NoticeBanner v-if="store.applied.stopped" :tone="byPerson(store.applied.stopped) ? 'warn' : 'bad'"
+          ><b>{{ sentence(store.applied.stopped) }}</b>
+          {{
+            store.applied.completed
+              ? `${store.applied.completed} of ${plural(store.applied.total, "change")} made. History shows which, and can undo them.`
+              : "It ended before the first change was made."
+          }}</NoticeBanner
         >
-        <NoticeBanner v-if="store.applied.warnings.length" tone="bad" role="status"
-          ><b
-            >{{ plural(store.applied.warnings.length, "change") }} could not be
-            made.</b
-          >
-          Everything else was applied.
-          <span
-            v-for="warning in store.applied.warnings"
-            :key="warning"
-            class="mono block"
-            >{{ warning }}</span
-          ></NoticeBanner
+        <NoticeBanner v-else tone="ok"
+          >{{ plural(store.applied.completed, "change") }} made in
+          <span v-if="store.applied.destinations.length === 1" class="mono">{{ store.applied.destinations[0] }}</span
+          ><template v-else>{{ store.applied.destinations.length }} folders</template>. History can undo them.</NoticeBanner
         >
-      </div>
-      <SurfaceCard>
+        <NoticeBanner v-if="store.applied.warnings.length" tone="warn"
+          ><b>{{ plural(store.applied.warnings.length, "change") }} could not be made.</b
+          ><template v-if="!store.applied.stopped"> Everything else went through.</template></NoticeBanner
+        >
+        <div v-if="store.applied.warnings.length" role="list" :aria-label="plural(store.applied.warnings.length, 'change')">
+          <NameRow v-for="({ name, reason }, index) in store.applied.warnings" :key="index" :name="name" :reason="reason" tone="warn" />
+        </div>
         <p v-if="store.queue.groups.length">
           {{ plural(store.queue.groups.length, "group") }} with files that were
           not renamed
           {{ store.queue.groups.length === 1 ? "is" : "are" }} still in the queue.
         </p>
         <p v-else>The queue is empty.</p>
-      </SurfaceCard>
+      </PageArea>
       <StepFooter>
         <template #back>
-          <ActionButton :disabled="!settled" @click="go('history')">Open History to undo</ActionButton>
+          <ActionButton :disabled="!settled" @click="go('history')">Go to History</ActionButton>
         </template>
         <ActionButton variant="primary" :disabled="!settled" @click="go('review')"
-          >Back to the queue</ActionButton
+          >Go to Matching</ActionButton
         >
       </StepFooter>
     </template>
 
     <template v-else-if="!preview && !loading">
-      <div class="above">
-        <PageHeading title="Preview changes">Nothing to preview yet.</PageHeading>
-      </div>
-      <SurfaceCard>
+      <PageArea label="Changes">
+        <template #head><ItemHeader><h1 tabindex="-1">Nothing to preview yet</h1></ItemHeader></template>
         <p>
           Confirm at least one group in Matching that has a matched file to see its
           new names here.
         </p>
-        <div>
-          <ActionButton variant="primary" @click="go('review')">Go to Matching</ActionButton>
-        </div>
-      </SurfaceCard>
+      </PageArea>
+      <StepFooter>
+        <ActionButton variant="primary" @click="go('review')">Go to Matching</ActionButton>
+      </StepFooter>
     </template>
 
     <template v-else>
-      <div class="above">
-        <PageHeading title="Preview changes">
-          <template v-if="applying && store.stopping">
-            Stopping after the file in hand. History can undo what was done.
-          </template>
-          <template v-else-if="applying && !progress">
-            Checking every file is still where Preview found it. Nothing has moved yet,
-            and nothing on this page can be changed until the batch is done.
-          </template>
-          <template v-else-if="applying">
-            Applying these changes, followed below as they are made. Nothing on this page
-            can be changed until they are done.
-          </template>
-          <template v-else-if="!preview">Working out the new names.</template>
-          <template v-else>
-            Nothing has moved yet.
-            {{
-              preview.blocked
-                ? "Resolve the problems below to continue."
-                : "Existing files are never overwritten."
-            }}
-          </template>
-        </PageHeading>
-        <SurfaceCard bar class="summary">
-          <SummaryStats v-if="preview" :stats="stats" />
-          <div v-else class="row ghoststats">
-            <SkeletonBlock v-for="n in 3" :key="n" width="short" />
-          </div>
-          <OptionsMenu
-            id="preview-options"
-            label="Options"
-            :options="menu"
-            :disabled="applying"
-            @toggle="toggle"
-          />
-          <!-- An applying batch fills the card's bottom rule, so nothing moves to make room. -->
-          <ProgressBar
-            v-if="progress"
-            under
-            inset
-            label="Changes applied"
-            :value="progress.done"
-            :max="progress.total"
-          />
-        </SurfaceCard>
-        <NoticeBanner v-if="clashes" tone="bad"
-          ><b>{{ plural(clashes, "file") }} cannot be renamed as planned.</b>
-          Leave the affected files out, or change the match in Matching.</NoticeBanner
-        >
-        <NoticeBanner v-for="error in preview?.errors" :key="error" tone="bad">{{
-          error
-        }}</NoticeBanner>
-      </div>
-
-      <SplitView v-if="group || loading" :current="group?.key" list="Confirmed groups" detail="Changes for the selected group">
+      <SplitView
+        :current="group?.key ?? 'summary'"
+        list="Confirmed groups"
+        :detail="group ? 'Changes for the selected group' : 'Summary'"
+      >
+        <template #bar>
+          <PaneBar :name="applying ? 'Applying changes' : 'Changes'" :note="standing">
+            <NavTab :current="!group && 'view'" :disabled="applying" @click="store.previewSelected = null">
+              Summary
+            </NavTab>
+            <OptionsMenu
+              id="preview-options"
+              label="Options"
+              :options="menu"
+              :disabled="applying"
+              @toggle="toggle"
+            />
+            <!-- An applying batch fills the bar's rule, so nothing moves to make room. -->
+            <template #progress><ProgressBar
+              v-if="progress"
+              under
+              label="Changes applied"
+              :value="progress.done"
+              :max="progress.total"
+            /></template>
+          </PaneBar>
+        </template>
         <template #side>
-          <div v-for="n in loading ? expected : 0" :key="n" class="ghost">
-            <SkeletonBlock />
-            <SkeletonBlock width="short" />
-          </div>
+          <template v-if="loading"><ListItem v-for="n in expected" :key="n" /></template>
           <ListItem
-            v-for="item in preview?.groups"
+            v-for="(item, index) in preview?.groups"
             :key="item.key"
             :current="item.key === group?.key"
+            :entry="!group && !index"
             :disabled="applying"
-            :tone="hasProblem(item.key) ? 'bad' : 'ok'"
-            :note="
-              applying
-                ? `${madeIn(item.items)} of ${plural(changesOf(item.items).length, 'change')} made`
-                : hasProblem(item.key)
-                  ? 'Needs attention'
-                  : plural(changesOf(item.items).length, 'change')
-            "
+            :tone="standOf(item)[0]"
+            :by="artists.get(item.key)"
+            :note="standOf(item)[1]"
             :count="changesOf(item.items).length"
-            unit="changes"
+            unit="change"
             @click="store.previewSelected = item.key"
           >
-            {{ item.title }} <span class="muted">({{ item.year ?? "year unknown" }})</span>
+            {{ item.title }} <span class="supporting">({{ item.year ?? "year unknown" }})</span>
           </ListItem>
         </template>
-        <div class="row between">
-          <div v-if="!group" class="ghosthead"><SkeletonBlock /></div>
-          <GroupHeading
-            v-else
-            :kind="group.kind"
-            :tone="hasProblem(group.key) ? 'bad' : 'ok'"
-            :status="hasProblem(group.key) ? 'Needs attention' : 'Ready'"
-          >
-            {{ group.title }}
-            <span class="muted">({{ group.year ?? "year unknown" }})</span>
-          </GroupHeading>
-          <div v-if="store.settings.organize && queued" class="dest">
-            <span class="label">Organise inside</span>
-            <span class="mono">{{ queued.destination }}</span>
-            <template v-if="!applying">
-              <ActionButton
-                v-if="queued.destinationChanged"
-                :disabled="store.busy"
-                @click="resetDestination(queued!.key)"
-              >
-                Use the added folder
-              </ActionButton>
-              <ActionButton
-                :disabled="store.busy"
-                @click="chooseDestination(queued!.key)"
-              >
-                Change
-              </ActionButton>
-            </template>
-          </div>
-        </div>
-        <IssueText v-for="problem in group?.problems" :key="problem" as="p" bad>
-          {{ problem }}
-        </IssueText>
-        <div v-if="!group" class="fill" aria-hidden="true">
-          <div class="label"><SkeletonBlock width="short" /></div>
-          <div class="tree">
-            <TreeRow :depth="0" folder><SkeletonBlock /></TreeRow>
-            <TreeRow :depth="1" folder><SkeletonBlock width="short" /></TreeRow>
-            <TreeRow v-for="n in 4" :key="n" :depth="2">
-              <SkeletonBlock />
-              <span class="src"><SkeletonBlock width="long" /></span>
-            </TreeRow>
-          </div>
-        </div>
-        <div v-else class="fill">
-          <h3 class="label">
-            {{ shownAbove ? "New location" : `Inside ${group.destination}` }}
-          </h3>
-          <div class="tree scroll" role="list">
-            <span v-if="!rows.length" class="muted"
-              >Nothing from this group will change.</span
+        <template #item>
+          <ItemHeader v-if="!group"><h2 class="title">Summary</h2></ItemHeader>
+          <ItemHeader v-else>
+            <GroupHeading
+              :kind="group.kind"
+              :tone="standOf(group)[0]"
+              :status="standOf(group)[1]"
             >
-            <TreeRow
-              v-for="(row, index) in rows"
-              :key="index"
-              :depth="row.depth"
-              :folder="!row.item"
-              :clash="!!row.item?.problem"
-              :class="row.item ? stageOf(row.item) : null"
-              :data-stage="row.item ? stageOf(row.item) : null"
-            >
-              <span
-                v-if="row.item && stageOf(row.item) && stageOf(row.item) !== 'waiting'"
-                class="stage"
-                >{{ STAGE_WORDS[stageOf(row.item)!] }}</span
-              >
-              <span>{{ row.name }}</span>
-              <span v-if="row.isNew" class="tag">new folder</span>
-              <span v-if="row.was" class="tag">renamed</span>
-              <span v-if="row.was" class="src">from {{ row.was }}/</span>
-              <template v-if="row.item">
+              {{ group.title }}
+              <span class="supporting">{{ artists.get(group.key) ? `by ${artists.get(group.key)} ` : "" }}({{ group.year ?? "year unknown" }})</span>
+            </GroupHeading>
+            <template v-if="store.settings.organize && queued" #action>
+              <span class="fieldname">Organise inside</span>
+              <span class="mono">{{ queued.destination }}</span>
+              <template v-if="!applying">
                 <ActionButton
-                  v-if="!applying && (row.item.problem || row.item.note)"
+                  v-if="queued.destinationChanged"
                   :disabled="store.busy"
-                  :aria-label="`Leave this one out: ${row.item.from ?? row.name}`"
-                  @click="leaveOut(row.item!.fileId)"
+                  @click="resetDestination(queued!.key)"
                 >
-                  Leave this one out
+                  Use the added folder
                 </ActionButton>
-                <span class="src"
-                  >{{
-                    row.item.from
-                      ? `from ${row.item.from}`
-                      : row.item.kind === "artwork"
-                        ? "downloaded when the batch is applied"
-                        : "new metadata file"
-                  }}<template v-if="row.tags"> · {{ row.tags.note ?? "album tags written" }}</template
-                  ><template v-if="row.item.note"> · {{ row.item.note }}</template
-                  ><template v-if="row.item.problem"> · {{ row.item.problem }}</template></span
+                <ActionButton
+                  aria-label="Change the folder"
+                  :disabled="store.busy"
+                  @click="chooseDestination(queued!.key)"
                 >
+                  Change
+                </ActionButton>
               </template>
-            </TreeRow>
-          </div>
-        </div>
-        <div v-if="group?.left.length" class="fill">
-          <h3 class="label">
-            Left where {{ group?.left.length === 1 ? "it is" : "they are" }}
-          </h3>
-          <div class="scroll">
-            <div
-              v-for="name in group?.left"
-              :key="name"
-              class="mono muted leftover"
+            </template>
+            <template v-if="tagged || group.problems.length" #more>
+              <StatusText v-if="tagged" as="p" tone="off">Album tags are written in {{ plural(tagged, "track") }}.</StatusText>
+              <StatusText v-for="problem in group.problems" :key="problem" as="p" tone="bad">
+                {{ problem }}
+              </StatusText>
+            </template>
+          </ItemHeader>
+        </template>
+        <template v-if="!group">
+          <PaneSection>
+            <p>
+              Nothing has moved yet.
+              {{
+                preview?.blocked
+                  ? "Resolve the problems below to continue."
+                  : "Existing files are never overwritten."
+              }}
+            </p>
+            <NoticeBanner v-if="clashes" tone="bad"
+              ><b>{{ plural(clashes, "file") }} cannot be renamed as planned.</b>
+              Leave the affected files out, or change the match in Matching.
+              <template v-if="firstProblem" #action>
+                <ActionButton aria-label="Show the first group with a problem" @click="showFirstProblem">Show the first</ActionButton>
+              </template></NoticeBanner
             >
-              {{ name }}
+            <NoticeBanner v-if="preview?.errors.length" tone="bad"
+              ><span v-for="error in preview.errors" :key="error" class="block">{{ error }}</span></NoticeBanner
+            >
+            <SummaryStats :stats="preview ? stats : undefined" />
+          </PaneSection>
+          <PaneSection v-if="preview?.removedFolders.length" kind="rows" :heading="`${plural(preview.removedFolders.length, 'folder')} left empty will be removed`">
+            <template #note>A folder that still holds anything, such as samples, artwork or notes,
+              is kept. Undo puts removed folders back.</template>
+            <div class="names scroll" role="list" :aria-label="plural(preview.removedFolders.length, 'folder')">
+              <NameRow v-for="folder in preview.removedFolders" :key="folder" :name="`${folder}/`" />
             </div>
-          </div>
-        </div>
+          </PaneSection>
+        </template>
+        <template v-else>
+          <PaneSection kind="rows">
+            <h3 class="sr-only">Changes in this group</h3>
+            <div class="tree scroll">
+              <ChangeRow v-if="rows.length" heading>
+                <template #before>Current name <InFolder whole :folder="oldFolder" /></template>
+                <template #after>New name <InFolder whole :folder="newFolder" /></template>
+              </ChangeRow>
+              <p v-else class="supporting none">Nothing from this group will change.</p>
+              <div role="list" :aria-label="plural(changesOf(group.items).length, 'change')">
+                <ChangeRow
+                  v-for="(row, index) in rows"
+                  :key="index"
+                  :depth="row.depth"
+                  :folder="!row.item"
+                  :before="row.item ? row.item.from?.slice(oldFolder.length) : row.was && `${row.was}/`"
+                  :before-tip="row.item?.from ?? undefined"
+                  :what="whatOf(row)"
+                  :after="row.name"
+                  :outcome="outcomeOf(row.item)"
+                  :reason="row.item?.problem ?? row.item?.note ?? row.tags?.note ?? undefined"
+                  :reason-tone="row.item?.problem ? 'bad' : 'off'"
+                  :class="row.item ? stageOf(row.item) : null"
+                  :data-stage="row.item ? stageOf(row.item) : null"
+                >
+                  <template v-if="row.item && !applying && (row.item.problem || row.item.note)" #default>
+                    <ActionButton
+                      size="small"
+                      :disabled="store.busy"
+                      :aria-label="`Leave out ${row.item.from ?? row.name}`"
+                      @click="leaveOut(row.item!.fileId)"
+                    >
+                      Leave out
+                    </ActionButton>
+                  </template>
+                </ChangeRow>
+              </div>
+            </div>
+          </PaneSection>
+          <PaneSection v-if="group.left.length" kind="rows" :heading="`Left where ${group.left.length === 1 ? 'it is' : 'they are'}`">
+            <div class="names scroll" role="list" :aria-label="plural(group.left.length, 'file')">
+              <NameRow v-for="name in group.left" :key="name" :name="name" />
+            </div>
+          </PaneSection>
+        </template>
       </SplitView>
 
-      <SurfaceCard v-if="preview?.removedFolders.length" as="details">
-        <summary>
-          {{ plural(preview?.removedFolders.length ?? 0, "folder") }} left empty will
-          be removed
-        </summary>
-        <div class="scroll capped">
-          <div
-            v-for="folder in preview?.removedFolders"
-            :key="folder"
-            class="mono muted"
-          >
-            {{ folder }}/
-          </div>
-        </div>
-        <p class="muted">
-          A folder that still holds anything, such as samples, artwork or notes,
-          is kept. Undo puts removed folders back.
-        </p>
-      </SurfaceCard>
       <!-- While the batch runs, Apply turns and counts where it was pressed, and Stop takes the way
            back's place on the far side, away from it. Stop asks once more before it ends the batch. -->
       <StepFooter>
         <template #back>
-          <ActionButton v-if="!applying" @click="go('review')">Back to Matching</ActionButton>
-          <span v-else-if="store.stopping" class="muted">Stopping after the file in hand</span>
-          <div
+          <ActionButton v-if="!applying" @click="go('review')">Go to Matching</ActionButton>
+          <span v-else-if="store.stopping" class="supporting">Stopping after the file in hand</span>
+          <InlineAsk
             v-else-if="confirmingStop"
-            class="row"
-            role="group"
-            aria-labelledby="apply-ask"
-            @keydown.esc="keepApplying"
-          >
-            <span id="apply-ask">Stop after the file in hand?</span>
-            <ActionButton id="apply-keep" @click="keepApplying">Keep applying</ActionButton>
-            <ActionButton id="apply-stop-now" @click="stopNow">Stop</ActionButton>
-          </div>
-          <ActionButton v-else id="apply-stop" @click="askStop">Stop</ActionButton>
+            question="Stop after the file in hand?"
+            keep="Keep applying"
+            act="Stop"
+            @keep="keepApplying"
+            @act="stopNow"
+          />
+          <ActionButton v-else id="apply-stop" aria-label="Stop applying" @click="confirmingStop = true">Stop</ActionButton>
         </template>
+        <span v-if="heldUp" class="supporting">{{ heldUp }}</span>
         <ActionButton
           id="apply-go"
           variant="primary"
-          :loading="applying"
-          :unavailable="preview?.blocked || !api.desktop"
-          :disabled="store.busy || !preview"
+          :loading="applying && 'count'"
+          :blocked="blocked"
+          :disabled="store.busy || store.previewLoading || !preview"
           @click="apply"
         >
           {{ applyLabel }}
@@ -532,21 +542,7 @@ async function toggle(key: string, box: HTMLInputElement) {
 </template>
 
 <style scoped>
-.summary{position:relative}
-.dest{display:flex;flex-wrap:wrap;gap:var(--space-dense) var(--space-nested);align-items:center}
-.dest .mono{min-width:0}
-.tree{font:var(--font-code-md);font-weight:400;display:grid;grid-template-columns:minmax(0,1fr);grid-auto-rows:max-content;align-content:start;overflow-wrap:anywhere}
-/* While the batch runs: what is still to come recedes, and what is made or in hand says so. */
-.waiting{color:var(--color-on-surface-muted)}
-.stage{font:var(--font-label-sm);letter-spacing:var(--tracking-label);text-transform:uppercase;color:var(--color-accent)}
-.done .stage{color:var(--color-success)}
-.tag{font:var(--font-label-sm);letter-spacing:var(--tracking-label);text-transform:uppercase;color:var(--color-success)}
-.src{flex-basis:100%;color:var(--color-on-surface-muted)}
-.leftover{padding-top:var(--space-dense)}
-/* Outlines of what is on its way, each with the measure of the thing it stands in for: the
-   counts, a row of the list and the group's heading. */
-.ghoststats{gap:var(--space-dense) var(--space-surface)}
-.ghost{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-dense);padding:var(--space-nested) var(--space-surface);border-bottom:1px solid var(--color-outline-subtle)}
-.ghost>:last-child{font:var(--font-body-sm)}
-.ghosthead{display:grid;align-items:center;min-height:var(--size-control);font:var(--font-title-lg)}
+.none{padding:var(--space-nested) var(--space-surface)}
+.names{display:grid;grid-template-columns:minmax(0,1fr);grid-auto-rows:max-content;align-content:start;padding-bottom:var(--space-nested)}
+.names>*{padding-inline:var(--space-surface)}
 </style>

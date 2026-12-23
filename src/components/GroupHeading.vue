@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import type { MediaKind } from "../../core/types.ts";
+import type { Tone } from "../tone.ts";
 import KindTag from "./KindTag.vue";
 import StatusPill from "./StatusPill.vue";
 
 defineProps<{
   kind: MediaKind;
-  /** ok, sug, warn, bad or off. */
-  tone: string;
+  tone: Tone;
   status: string;
 }>();
 </script>
@@ -21,5 +21,5 @@ defineProps<{
 </template>
 
 <style scoped>
-.grouphead{gap:var(--space-dense) var(--space-nested);min-width:0;min-height:var(--size-control)}
+.grouphead{gap:var(--space-dense) var(--space-nested);min-width:0}
 </style>

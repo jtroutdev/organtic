@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { vTip } from "../tip.ts";
 import ActionButton from "./ActionButton.vue";
 import TickBox from "./TickBox.vue";
@@ -15,60 +15,39 @@ const props = defineProps<{
 defineEmits<{ toggle: [key: string, box: HTMLInputElement] }>();
 const on = computed(() => props.options.filter((option) => option.checked).length);
 
-// The menu stays open while options are ticked. Escape, a click outside it or its button closes it.
-const menu = ref<HTMLElement>();
-const open = ref(false);
-function close(refocus: boolean) {
-  open.value = false;
-  if (refocus) menu.value?.querySelector("button")?.focus();
+// It stays open while options are ticked. Escape, a press outside it, its button or moving on with
+// the keyboard closes it.
+const pop = ref<HTMLElement>();
+function left(event: FocusEvent) {
+  const to = event.relatedTarget as HTMLElement | null;
+  if (to && !pop.value?.contains(to) && to.getAttribute("popovertarget") !== props.id) pop.value?.hidePopover();
 }
-const outside = (event: PointerEvent) => {
-  if (!menu.value?.contains(event.target as Node)) close(false);
-};
-const escape = (event: KeyboardEvent) => {
-  if (event.key === "Escape") close(true);
-};
-function listen(on: boolean) {
-  const change = on ? document.addEventListener : document.removeEventListener;
-  change.call(document, "pointerdown", outside as EventListener);
-  change.call(document, "keydown", escape as EventListener);
-}
-watch(open, listen);
 watch(
   () => props.disabled,
-  (disabled) => disabled && open.value && close(false),
+  (disabled) => disabled && pop.value?.hidePopover(),
 );
-onUnmounted(() => listen(false));
 </script>
 
 <!-- A button that opens a list of tick boxes beneath it. -->
 <template>
-  <div ref="menu" class="menu">
-    <ActionButton
-      aria-haspopup="true"
-      :aria-controls="id"
-      :aria-expanded="open"
-      :disabled="disabled"
-      @click="open = !open"
-    >
-      {{ label }}<span class="n">{{ on }}<span class="sr-only"> turned on</span></span>
-    </ActionButton>
-    <div v-if="open" :id="id" class="pop" role="group" :aria-label="label">
-      <label v-for="option in options" :key="option.key" v-tip="option.note" class="opt">
-        <TickBox
-          :checked="option.checked"
-          @change="$emit('toggle', option.key, $event.target as HTMLInputElement)"
-        />
-        {{ option.label }}<span class="sr-only">. {{ option.note }}</span>
-      </label>
-    </div>
+  <ActionButton :popovertarget="id" :disabled="disabled">
+    {{ label }}<span class="n">{{ on }}<span class="sr-only"> turned on</span></span>
+  </ActionButton>
+  <div :id="id" ref="pop" popover class="pop" role="group" :aria-label="label" @focusout="left">
+    <label v-for="option in options" :key="option.key" v-tip="option.note" class="opt">
+      <TickBox
+        :checked="option.checked"
+        @change="$emit('toggle', option.key, $event.target as HTMLInputElement)"
+      />
+      {{ option.label }}<span class="sr-only">. {{ option.note }}</span>
+    </label>
   </div>
 </template>
 
 <style scoped>
-.menu{position:relative}
-.n{font:var(--font-code-sm);color:var(--color-on-surface-muted)}
-.pop{position:absolute;z-index:var(--z-overlay);top:calc(100% + var(--space-dense));right:0;width:max-content;max-width:calc(100vw - 2*var(--space-page));display:grid;grid-template-columns:minmax(0,1fr);padding:var(--space-dense);background:var(--color-surface-raised);border:1px solid var(--color-outline);border-radius:var(--radius-md);box-shadow:var(--shadow-overlay)}
+.n{padding-left:var(--space-nested);font:var(--font-code);color:var(--color-text-supporting)}
+/* Under its button and in line with its right edge, or above it where there is no room. */
+.pop{position-area:block-end span-inline-start;position-try-fallbacks:flip-block;margin:var(--space-dense) 0;max-width:calc(100vw - 2*var(--space-surface));max-height:calc(100dvh - 2*var(--space-surface));padding:var(--space-dense);overflow-y:auto;background:var(--color-surface-popup);color:var(--color-text-main);border:1px solid var(--color-outline-control);border-radius:var(--radius-md);box-shadow:var(--shadow-overlay)}
 .opt{display:flex;align-items:center;gap:var(--space-nested);min-height:var(--size-control);padding:0 var(--space-nested);border-radius:var(--radius-sm);cursor:pointer}
-.opt:hover{background-image:linear-gradient(var(--color-hover) 0 0)}
+.opt:hover{background-image:linear-gradient(var(--color-tint-choice) 0 0)}
 </style>

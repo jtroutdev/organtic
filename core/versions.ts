@@ -80,10 +80,10 @@ export function nameVersions(
         label,
         note:
           label === told
-            ? `named as another version of "${best!.file.name}"`
+            ? `Named as another version of "${best!.file.name}".`
             : file.size === best!.file.size
-              ? `likely an exact duplicate of "${best!.file.name}"`
-              : `named as a copy of "${best!.file.name}"`,
+              ? `Likely an exact duplicate of "${best!.file.name}".`
+              : `Named as a copy of "${best!.file.name}".`,
       });
     }
   }

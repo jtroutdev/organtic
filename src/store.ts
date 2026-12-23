@@ -1,12 +1,14 @@
 import { reactive } from "vue";
 import type { AboutState, MediaApi } from "../core/api.ts";
 import { applyQueueUpdate } from "../core/queueUpdate.ts";
+import type { Unmade } from "../core/batch.ts";
 import type { RestoreReport, SavedQueueSummary } from "../core/savedQueue.ts";
 import { DEFAULT_SETTINGS } from "../core/settings.ts";
 import type {
   AppSettings,
   BatchChange,
   BatchProgress,
+  Reading,
   BatchSummary,
   GroupStatus,
   PreviewState,
@@ -15,6 +17,7 @@ import type {
   SourcesState,
 } from "../core/types.ts";
 import { demoApi } from "./demo.ts";
+import type { Tone } from "./tone.ts";
 
 /**
  * What the store talks to. The browser stand-in by default, so this module reaches for no
@@ -30,9 +33,9 @@ export type Page = "add" | "review" | "preview" | "history" | "settings";
 export type Filter = "all" | "todo" | "confirmed";
 
 /** Pill colour and wording for each state a group can be in. */
-export const STATUS: Record<GroupStatus, [tone: string, label: string]> = {
-  matching: ["off busy", "Looking up"],
-  suggested: ["sug", "Suggested"],
+export const STATUS: Record<GroupStatus, [tone: Tone, label: string]> = {
+  matching: ["off", "Looking up"],
+  suggested: ["off", "Suggested"],
   review: ["warn", "Check this match"],
   unmatched: ["bad", "Choose a match"],
   confirmed: ["ok", "Confirmed"],
@@ -60,12 +63,17 @@ export const store = reactive({
   preview: null as PreviewState | null,
   /** A preview is being built. With none to show yet, the page draws its outline instead. */
   previewLoading: false,
+  /** The group shown in Preview, or null for the summary of them all. */
   previewSelected: null as string | null,
   applied: null as {
     completed: number;
     /** The folders the batch organised into, one unless groups were sent to different ones. */
     destinations: string[];
-    warnings: string[];
+    warnings: Unmade[];
+    /** Why the batch ended before its last change; empty when it did not. */
+    stopped: string;
+    /** How many changes it had to make. */
+    total: number;
   } | null,
   batches: [] as BatchSummary[],
   batchSelected: null as string | null,
@@ -73,7 +81,10 @@ export const store = reactive({
   changes: null as BatchChange[] | null,
   changesOf: null as string | null,
   section: "naming",
+  /** Why the last action failed. It stays until it is dismissed or an action goes through. */
   error: "",
+  /** Counts failures, so one with the same words as the last is still read out. */
+  failures: 0,
   /** The latest outcome, read out by screen readers without moving focus. */
   notice: "",
   /** Counts completed page changes, so focus can move once the new page has its content. */
@@ -88,6 +99,14 @@ export const store = reactive({
   batch: null as BatchProgress["kind"] | null,
   /** Stop was pressed and the batch is finishing the file in hand. */
   stopping: false,
+  /** Files being read into the queue; null when none are. */
+  reading: null as Reading | null,
+  /** Why adding added nothing. It stays until it is dismissed or files are read again. */
+  nothing: "",
+  /** Files are held over the window. */
+  dropping: false,
+  /** History has been read once, so an empty list means that there is nothing in it. */
+  historyRead: false,
   /** How far the running batch or undo has got; null when none is running. */
   progress: null as BatchProgress | null,
 });
@@ -98,6 +117,8 @@ export function announce(message: string) {
   queueMicrotask(() => (store.notice = message));
 }
 
+/** A message that may have come from the system without its full stop. */
+export const sentence = (text: string) => text.replace(/[^.!?]$/, "$&.");
 export const plural = (count: number, word: string) =>
   `${count} ${word}${count === 1 ? "" : "s"}`;
 export const confirmed = () =>
@@ -163,15 +184,24 @@ export const messageOf = (error: unknown) =>
  * as loading History, must not leave the window looking idle and the batch's progress unheard.
  */
 let actions = 0;
+/** Says on screen why something failed. */
+export function fail(error: unknown) {
+  store.error = messageOf(error);
+  store.failures++;
+}
 /** Runs one user action: shows it as busy and turns a failure into a message on screen. */
 export async function run<T>(action: () => Promise<T>): Promise<T | undefined> {
   actions++;
   store.busy = true;
-  store.error = "";
+  // The last message stays while the action is tried again, so the page does not jump twice.
+  const before = store.failures;
   try {
-    return await action();
+    const result = await action();
+    // Nor does what is loaded again after a batch or an undo take away why it ended.
+    if (store.failures === before && !store.batch) store.error = "";
+    return result;
   } catch (error) {
-    store.error = messageOf(error);
+    fail(error);
     return undefined;
   } finally {
     store.busy = --actions > 0;
@@ -191,6 +221,7 @@ export async function runBatch<T>(
 ) {
   if (store.batch) return;
   store.batch = kind;
+  store.error = "";
   store.stopping = false;
   try {
     await after(await run(action));
@@ -220,7 +251,7 @@ async function buildPreview() {
         store.preview = await api.preview();
       } catch (error) {
         store.preview = null;
-        store.error = messageOf(error);
+        fail(error);
       }
     } while (again);
   } finally {
@@ -241,21 +272,27 @@ async function loadPreview() {
 }
 
 export async function loadHistory() {
-  store.batches = (await run(() => api.history())) ?? [];
+  const batches = await run(() => api.history());
+  // What was on screen stays when it could not be read again.
+  if (!batches) return;
+  store.batches = batches;
+  store.historyRead = true;
   const kept = store.batches.find((batch) => batch.id === store.batchSelected);
-  // The batch on screen may have changed since, so its changes are read again.
-  store.changesOf = null;
-  await showBatch((kept ?? store.batches[0])?.id);
+  // The batch on screen may have changed since, so its changes are read again; until they are
+  // here the ones on screen stay.
+  await showBatch((kept ?? store.batches[0])?.id, true);
 }
 
 let changesWanted: string | undefined;
 /** Selects a batch in History and loads its changes, unless they are on screen already. */
-export async function showBatch(id: string | undefined) {
+export async function showBatch(id: string | undefined, again = false) {
   store.batchSelected = id ?? null;
-  if (!id || store.changesOf === id) return;
+  if (!id || (store.changesOf === id && !again)) return;
   changesWanted = id;
-  store.changes = null;
-  store.changesOf = null;
+  if (store.changesOf !== id) {
+    store.changes = null;
+    store.changesOf = null;
+  }
   // An unreadable record has no changes to show.
   if (store.batches.find((batch) => batch.id === id)?.status === "damaged") return;
   try {
@@ -265,7 +302,7 @@ export async function showBatch(id: string | undefined) {
     store.changes = changes;
     store.changesOf = id;
   } catch (error) {
-    if (changesWanted === id) store.error = messageOf(error);
+    if (changesWanted === id) fail(error);
   }
 }
 
@@ -277,21 +314,13 @@ export async function go(page: Page) {
   // Leaving the result of a batch starts the next one from the queue.
   if (page !== "preview" && store.applied) store.wizard = "review";
   if (page !== "preview") store.applied = null;
+  // Coming from the queue, Preview opens on its summary; back from History or Settings it is as it was left.
+  if (page === "add" || page === "review") store.previewSelected = null;
   if (page === "add" || page === "review" || page === "preview") store.wizard = page;
   if (page === "preview") await loadPreview();
   if (page === "history") await loadHistory();
   store.visits++;
 }
-
-/** Back to the wizard step that was on screen before History or Settings. */
-export const resume = () => go(store.wizard);
-/** That step, by the name the stepper gives it. */
-export const resumeLabel = () =>
-  store.wizard === "preview"
-    ? "Preview"
-    : store.queue.groups.length || store.queue.skipped.length
-      ? "Matching"
-      : "Add files";
 
 export async function saveSettings(change: Partial<AppSettings>) {
   // A plain copy: the desktop bridge cannot pass the reactive proxy around the nested templates.
@@ -308,7 +337,8 @@ export async function saveSettings(change: Partial<AppSettings>) {
 
 export async function apply() {
   const preview = store.preview;
-  if (!preview || preview.blocked || store.page !== "preview") return;
+  // One that is being worked out again no longer says what would happen.
+  if (!preview || preview.blocked || store.previewLoading || store.page !== "preview") return;
   await runBatch(
     "apply",
     () => api.apply(preview.id),
@@ -321,23 +351,39 @@ async function showOutcome(
   preview: PreviewState,
   result: Awaited<ReturnType<MediaApi["apply"]>> | undefined,
 ) {
+  store.previewSelected = null;
   if (!result) {
-    // The batch stopped or failed. Preview is built again from what is left, which can fail
-    // while the queue is still catching up; the batch's own message is the one to keep.
+    // Nothing was changed. Preview is built again, which can fail while the queue is still
+    // catching up; the batch's own message is the one to keep.
     const message = store.error;
     await loadPreview();
     if (message) store.error = message;
     return;
   }
-  if (result.canceled) return;
-  announce(`${result.completed ?? 0} changes applied.`);
+  const left = result.warnings.length;
+  announce(
+    `${sentence(result.stopped ?? "")} ${plural(result.completed, "change")} made.${left ? ` ${left} could not be made.` : ""}`.trim(),
+  );
   const destinations = [...new Set(preview.groups.map((group) => group.destination))];
   store.applied = {
-    completed: result.completed ?? 0,
+    completed: result.completed,
     destinations,
-    warnings: result.warnings ?? [],
+    warnings: result.warnings,
+    stopped: result.stopped ?? "",
+    total: preview.counts.operations,
   };
   store.preview = null;
+}
+
+/** Stop was pressed while files were read; whether it was in time is known when reading ends. */
+let stopAsked = false;
+/** Files were read and are on their way into a queue that was empty: the page says so until then. */
+let arriving = false;
+/** Gives up reading files. Nothing is added, unless they were all in just before. */
+export async function stopReading() {
+  if (!store.reading || arriving) return;
+  stopAsked = true;
+  await api.stop();
 }
 
 /** Asks the running batch or undo to stop once the file in hand is done. */
@@ -350,7 +396,7 @@ export async function stop() {
     announce("Stopping after the file in hand.");
   } catch (error) {
     store.stopping = false;
-    store.error = messageOf(error);
+    fail(error);
   }
 }
 
@@ -382,6 +428,27 @@ export function restoreProblems(report: RestoreReport): string {
     .join(" ");
 }
 
+const emptyQueue = () => !store.queue.groups.length && !store.queue.skipped.length;
+/** Follows files being read, and says so when nothing came of it. */
+function follow(reading: Reading | null) {
+  if (reading && !store.reading) store.nothing = "";
+  const ended = reading?.added !== undefined || !reading;
+  if (!reading && stopAsked) announce("Stopped. Nothing was added.");
+  if (ended) stopAsked = false;
+  // Matching is Add files until the queue holds something, which takes a moment for many files.
+  arriving = !!reading?.added && emptyQueue();
+  store.reading = ended && !arriving ? null : reading;
+  if (reading?.added === undefined) return;
+  const { files, added, unread } = reading;
+  // Matching has the files now, though their lookups may take a while yet, and it lists what could
+  // not be read.
+  if (store.page === "add" && (added || unread)) void go("review");
+  if (!added)
+    store.nothing = files
+      ? `${files === 1 ? "That file is" : `Those ${files} files are`} in the queue already.`
+      : `No video or music files were found there.${unread ? ` ${plural(unread, "item")} could not be read.` : ""}`;
+}
+
 /** Brings back the queue the last run saved, and says what could not come back as it was. */
 export async function restoreQueue() {
   await go("review");
@@ -404,6 +471,7 @@ export async function init() {
     // A last report can arrive after the call it belongs to has returned.
     if (store.batch === progress.kind) store.progress = progress;
   });
+  api.onReading(follow);
   // The interface's size, changed from its keys: Settings shows the size in use.
   api.onSettings((settings) => {
     store.settings = settings;
@@ -425,8 +493,11 @@ export async function init() {
       update.groups.some((group) => group.status === "confirmed" || shown.has(group.key));
     applyQueueUpdate(store.queue, update);
     // Adding files starts a new queue, which takes the saved one's place.
-    if (store.saved && (store.queue.groups.length || store.queue.skipped.length))
-      store.saved = null;
+    if (store.saved && !emptyQueue()) store.saved = null;
+    if (arriving && !emptyQueue()) {
+      arriving = false;
+      store.reading = null;
+    }
     if (affects && store.page === "preview" && !store.applied) void loadPreview();
   });
   const loaded = await run(() => api.load());
