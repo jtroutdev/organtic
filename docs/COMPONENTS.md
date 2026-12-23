@@ -514,6 +514,7 @@ A form of one or two fields with its buttons beside them is a `form` with the cl
 - Nothing typed in this app is prose, so it is never spell-checked.
 - A token, a key or a PIN has `type="password"` and `autocomplete="off"`.
 - A number has `type="number"` with `min` and `max`. It keeps the browser's up and down arrows, which show under the pointer and with focus. They are used often: do not hide them.
+- Something typed in a number that is not one, such as "-", stays in the field and gives the model `NaN`, never the empty value. The browser itself calls it empty, which would save it as "none". Read the model with `typed()` from `src/typed.ts`: empty is `null`, and what is not a whole number is `NaN`, which the rules in `core/` refuse with their message.
 - A field that must be filled in has `aria-required="true"`. The form has `novalidate` where the app words its own messages.
 - The limits: season 0 to 999, episode 1 to 9999, last episode 2 to 9999, disc 1 to 99, track 1 to 999. Season, disc and last episode may be empty, with the hints "none", "none" and "single".
 - In the form a row opens, Escape closes it as Cancel does, and focus goes back to the code that opened it.

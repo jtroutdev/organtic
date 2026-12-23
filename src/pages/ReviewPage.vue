@@ -42,6 +42,7 @@ import { trackNumberErrors } from "../../core/music.ts";
 import { episodeNumberErrors } from "../../core/parse.ts";
 import { focusOn } from "../focus.ts";
 import { vTip } from "../tip.ts";
+import { typed } from "../typed.ts";
 import {
   STATUS,
   announce,
@@ -405,12 +406,6 @@ const trackNumbers = ref({ disc: "", track: "" });
 // They are stated once, in core/parse.ts, and the session refuses the same values.
 // Nothing is marked until a save has been tried.
 const numbersTried = ref(false);
-/** A typed field as a number: empty is null, and anything but digits is refused by the rules. */
-const typed = (value: string | number) => {
-  const text = String(value).trim();
-  if (text === "") return null;
-  return /^\d+$/.test(text) ? Number(text) : Number.NaN;
-};
 const numberErrors = computed(() =>
   episodeNumberErrors({
     season: typed(numbers.value.season),
