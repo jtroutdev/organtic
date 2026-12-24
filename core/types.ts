@@ -289,13 +289,20 @@ export interface Plan {
 export type JournalEvent =
   /** `version` is the journal format; a record without one is version 1. */
   | { type: "plan"; version?: number; plan: Plan }
-  | { type: "intent" | "undo-done"; index: number }
+  | { type: "intent"; index: number }
+  /**
+   * `mtimeMs` is a track's time once its tags were put back, for an undo that stops before its
+   * move and is run again; `message` says why undo left its tags as the batch wrote them.
+   */
+  | { type: "undo-done"; index: number; mtimeMs?: number; message?: string }
   /** `size` is recorded for downloads, so undo only removes a file it still recognises. */
   /**
    * `size` and `mtimeMs` are recorded for a downloaded image, so undo removes the file this
    * batch wrote and not something that replaced it. Records from before that carry no time.
+   * `names` is how many names a moved track has at its new place, where its tags are written
+   * after; undo leaves the tags of one that has gained another.
    */
-  | { type: "done"; index: number; size?: number; mtimeMs?: number }
+  | { type: "done"; index: number; size?: number; mtimeMs?: number; names?: number }
   | { type: "skipped"; index: number; message: string }
   | { type: "complete" | "undone" }
   /**

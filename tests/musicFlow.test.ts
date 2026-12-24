@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { applyPlan, createPlan, followedRedirect, openTags, scanPaths, scanSaved, undoBatch, type FileOps } from "../core/files.ts";
+import { applyPlan, batchChanges, createPlan, followedRedirect, openTags, scanPaths, scanSaved, undoBatch, type FileOps } from "../core/files.ts";
 import { Providers } from "../core/providers.ts";
 import { readSavedQueue } from "../core/savedQueue.ts";
 import { bufferSource, readTags } from "../core/tags.ts";
@@ -718,6 +718,96 @@ test("tags changed after the preview are left alone and the batch goes on; tags 
   after.write("X", after.indexOf("TITLE=Paranoid") + 6, "utf8");
   await fs.writeFile(second, after);
   await assert.rejects(undoBatch(result.id, journals), /Tags changed since the batch/);
+});
+
+/** A whole second, so setting it again gives the very same time. */
+const WHEN = new Date(1_700_000_000_000);
+
+/** An album of two tracks with tags on, applied unless `apply` is false. */
+async function taggedAlbum(t: TestContext, { io, apply = true }: { io?: FileOps; apply?: boolean } = {}) {
+  const files = {
+    "Downloads/Rip/01.flac": flac({ ...TAGS, TITLE: "airbag", TRACKNUMBER: 1 }, 2048),
+    "Downloads/Rip/02.flac": flac({ ...TAGS, TITLE: "paranoid android", TRACKNUMBER: 2 }, 2048),
+  };
+  const made = await setup(t, files, { root: "Downloads", settings: { tags: true }, io });
+  const { dir, session, journals, album } = made;
+  for (const name of Object.keys(files)) await fs.utimes(path.join(dir, name), WHEN, WHEN);
+  session.confirm(album().key);
+  const preview = await session.preview();
+  assert.equal(preview.counts.tags, 2);
+  const result = apply ? await session.apply(preview.id) : null;
+  const target = path.join(dir, "Downloads", ALBUM_DIR, "02 - Paranoid Android.flac");
+  const back = async () => {
+    for (const [name, bytes] of Object.entries(files)) assert.deepEqual(await fs.readFile(path.join(dir, name)), bytes, name);
+  };
+  const record = async (id: string) => path.join(journals, `${id}.jsonl`);
+  return { ...made, files, preview, result, target, back, record };
+}
+
+test("a tag write cut off part-way is put right by undo, wherever it was cut", async (t) => {
+  for (const share of [0.1, 0.5, 0.9]) {
+    const { result, target, back, journals, record } = await taggedAlbum(t);
+    const lines = (await fs.readFile(await record(result!.id), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+    const index = lines[0].plan.operations.findIndex((op: { type: string; target: string }) => op.type === "tag" && op.target === target);
+    const [range] = lines[0].plan.operations[index].ranges;
+    // As the power going part-way leaves it: the first bytes new, the rest still old, and no
+    // word in the record that this write was finished.
+    const before = Buffer.from(range.before, "base64");
+    const cut = Math.floor(before.length * share);
+    const handle = await fs.open(target, "r+");
+    await handle.write(before, cut, before.length - cut, range.at + cut);
+    await handle.close();
+    const kept = lines.filter((line) => line.type !== "complete" && !(line.type === "done" && line.index >= index));
+    await fs.writeFile(await record(result!.id), kept.map((line) => `${JSON.stringify(line)}\n`).join(""));
+    await undoBatch(result!.id, journals);
+    await back();
+  }
+});
+
+test("a batch with tags that stopped among its moves can be undone", async (t) => {
+  let moves = 0;
+  const io: FileOps = {
+    rename: fs.rename,
+    link: async (source, target) => {
+      if (++moves === 2) throw Object.assign(new Error("read error"), { code: "EIO" });
+      await fs.link(source, target);
+    },
+  };
+  // The tags of a file are announced along with its move, so both can be on record and neither done.
+  const { result, back, journals } = await taggedAlbum(t, { io });
+  assert.ok(result!.stopped);
+  await undoBatch(result!.id, journals);
+  await back();
+});
+
+test("a track whose tags the batch left alone does not stop undo", async (t) => {
+  const { dir, session, preview, journals, files } = await taggedAlbum(t, { apply: false });
+  const source = path.join(dir, "Downloads/Rip/02.flac");
+  const edited = Buffer.from(files["Downloads/Rip/02.flac"]);
+  edited.write("TITLE=Paranoid", edited.indexOf("TITLE=paranoid"), "utf8");
+  await fs.writeFile(source, edited);
+  await fs.utimes(source, WHEN, WHEN);
+  const result = await session.apply(preview.id);
+  assert.match(result.warnings[0]?.reason ?? "", /changed since the preview/);
+  await undoBatch(result.id, journals);
+  assert.deepEqual(await fs.readFile(source), edited);
+});
+
+test("undo leaves the tags of a track that has gained another name, puts its own name back and says so", async (t) => {
+  const { dir, result, target, journals, files } = await taggedAlbum(t);
+  const other = path.join(dir, "seeding.flac");
+  await fs.link(target, other);
+  const tagged = await fs.readFile(target);
+  // Stopped once the tags are dealt with, then carried on: the file is still known by its time.
+  const stop = new AbortController();
+  await assert.rejects(undoBatch(result!.id, journals, undefined, stop.signal, (done) => done === 3 && stop.abort()), /stopped the undo/);
+  await undoBatch(result!.id, journals);
+  assert.deepEqual(await fs.readFile(other), tagged, "the other name's data is not touched");
+  assert.deepEqual(await fs.readFile(path.join(dir, "Downloads/Rip/02.flac")), tagged);
+  assert.deepEqual(await fs.readFile(path.join(dir, "Downloads/Rip/01.flac")), files["Downloads/Rip/01.flac"]);
+  const said = (await batchChanges(result!.id, journals)).filter((change) => change.message);
+  assert.deepEqual(said.map((change) => [change.type, change.target]), [["tag", target]]);
+  assert.match(said[0]!.message!, /hard link/);
 });
 
 test("while MusicBrainz is busy, lookups say it is waiting and until when", async (t) => {
