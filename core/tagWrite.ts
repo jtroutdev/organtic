@@ -2,7 +2,8 @@
  * Writing an album's tags into FLAC and MP3 files, and when asked Ogg Vorbis, Opus and M4A, in place. A file is never rewritten or
  * grown: the new tags go into the space its tags and padding already take, and a file without
  * that room is left as it is. The result is a list of byte ranges to overwrite, each with the
- * bytes it held, so applying writes only those bytes and undo puts them back.
+ * bytes it held, so applying writes only those bytes and undo puts them back. A cover that only
+ * moves within its range is noted as moved, not copied into the list twice.
  *
  * Only the album fields are set: title, artists, album, track and disc numbers, date and the
  * MusicBrainz IDs. Every other field, artwork included, is kept byte for byte. Anything this
@@ -10,6 +11,7 @@
  */
 import type { Release, ReleaseTrack } from "./music.ts";
 import type { ByteSource } from "./tags.ts";
+import type { Shift } from "./types.ts";
 
 /** What Organtic writes into a track: the album fields MusicBrainz gave for it. */
 export interface AlbumTags {
@@ -45,11 +47,15 @@ export function albumTagsOf(release: Release, track: ReleaseTrack): AlbumTags {
   };
 }
 
-/** A stretch of the file to overwrite: the bytes there now, and their replacement of the same length. */
+/**
+ * A stretch of the file to overwrite: the bytes there now, and their replacement of the same
+ * length. With `shift`, both leave out the stretches that only move; see `sideOf`.
+ */
 export interface TagRange {
   at: number;
   before: Uint8Array;
   after: Uint8Array;
+  shift?: Shift;
 }
 
 /** Why a file's tags are left as they are. */
@@ -120,17 +126,89 @@ async function take(source: ByteSource, at: number, length: number): Promise<Uin
   if (length > MAX) skip("large");
   const bytes = await source.read(at, length);
   if (bytes.length !== length) skip("damaged");
-  return Uint8Array.from(bytes);
+  return new Uint8Array(bytes);
 }
 
-/** The part of `after` that differs from `before`, so only changed bytes are written and kept. */
-function changed(at: number, before: Uint8Array, after: Uint8Array): TagRange | null {
+type Run = Shift["runs"][number];
+/** A field, frame or item shorter than this is recorded as it is, moved or not. */
+const LONG = 4096;
+/** The least worth recording as moved once a run is cut to its range or, in Ogg, to its pages. */
+const SHORT = 64;
+
+/** The long ones of `parts` that lie in `body`, unchanged, once `parts` are written from `start` on, `gap` bytes before each. */
+function runsOf(parts: Uint8Array[], body: Uint8Array, start: number, gap = 0): Run[] {
+  const runs: Run[] = [];
+  let to = start;
+  for (const part of parts) {
+    to += gap;
+    if (part.length >= LONG && part.buffer === body.buffer)
+      runs.push({ from: part.byteOffset - body.byteOffset, to, length: part.length });
+    to += part.length;
+  }
+  return runs;
+}
+
+export async function digest(bytes: Uint8Array): Promise<string> {
+  const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>));
+  return Array.from(sum, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** The bytes of a range outside its runs, which start at `side` of each. */
+function outside(bytes: Uint8Array, runs: Run[], side: "from" | "to"): Uint8Array {
+  const parts: Uint8Array[] = [];
+  let at = 0;
+  for (const run of runs) {
+    parts.push(bytes.subarray(at, run[side]));
+    at = run[side] + run.length;
+  }
+  return concat([...parts, bytes.subarray(at)]);
+}
+
+/** One side of a range with a `shift`, worked out from all the bytes of the other. */
+export function sideOf(range: TagRange & { shift: Shift }, side: "before" | "after", other: Uint8Array): Uint8Array {
+  const [from, to] = side === "after" ? (["from", "to"] as const) : (["to", "from"] as const);
+  const own = range[side];
+  const out = new Uint8Array(range.shift.length);
+  let at = 0;
+  let used = 0;
+  for (const run of range.shift.runs) {
+    const gap = run[to] - at;
+    out.set(own.subarray(used, used + gap), at);
+    used += gap;
+    out.set(other.subarray(run[from], run[from] + run.length), run[to]);
+    at = run[to] + run.length;
+  }
+  out.set(own.subarray(used), at);
+  return out;
+}
+
+/**
+ * The part of `after` that differs from `before`, so only changed bytes are written and kept.
+ * `runs` are long stretches of `before` that are also in `after`, perhaps at another place.
+ */
+async function changed(at: number, before: Uint8Array, after: Uint8Array, runs: Run[] = []): Promise<TagRange | null> {
   let start = 0;
   while (start < before.length && before[start] === after[start]) start++;
   if (start === before.length) return null;
   let end = before.length;
   while (end > start && before[end - 1] === after[end - 1]) end--;
-  return { at: at + start, before: before.slice(start, end), after: after.slice(start, end) };
+  const [old, fresh] = [before.slice(start, end), after.slice(start, end)];
+  const within = runs.flatMap(({ from, to, length }) => {
+    const low = Math.max(0, start - Math.min(from, to));
+    const high = Math.min(length, end - Math.max(from, to));
+    return high - low >= SHORT ? [{ from: from + low - start, to: to + low - start, length: high - low }] : [];
+  });
+  if (!within.length) return { at: at + start, before: old, after: fresh };
+  return {
+    at: at + start,
+    before: outside(old, within, "from"),
+    after: outside(fresh, within, "to"),
+    shift: {
+      length: end - start,
+      runs: within,
+      sums: { before: await digest(old), after: await digest(fresh) },
+    },
+  };
 }
 
 // ---- Vorbis comments in FLAC ----
@@ -215,6 +293,9 @@ function mergeVorbis(fields: Uint8Array[], ours: Map<string, string>): Uint8Arra
 
 const vorbisBody = (vendor: Uint8Array, fields: Uint8Array[]) =>
   concat([le32Bytes(vendor.length), vendor, le32Bytes(fields.length), ...fields.flatMap((f) => [le32Bytes(f.length), f])]);
+/** The long fields kept from `body`, a comment block read with this vendor, and where `vorbisBody` puts them. */
+const vorbisRuns = (vendor: Uint8Array, fields: Uint8Array[], body: Uint8Array) =>
+  runsOf(fields, body, 8 + vendor.length, 4);
 
 const blockHead = (type: number, length: number, last: boolean) => [
   (last ? 0x80 : 0) | type,
@@ -248,12 +329,11 @@ async function flacEdit(source: ByteSource, start: number, tags: AlbumTags): Pro
   const comments = blocks.filter((block) => block.type === 4);
   if (comments.length > 1) skip("form");
   const old = comments[0];
-  const parsed = old
-    ? parseVorbis(await take(source, old.at + 4, old.length))
-    : { vendor: utf8Of("Organtic"), fields: [] };
-  const body = vorbisBody(parsed.vendor, mergeVorbis(parsed.fields, vorbisFields(tags)));
-  if (old && body.length === old.length && equal(body, await take(source, old.at + 4, old.length)))
-    return { kind: "unchanged" };
+  const held = old && (await take(source, old.at + 4, old.length));
+  const parsed = held ? parseVorbis(held) : { vendor: utf8Of("Organtic"), fields: [] };
+  const fields = mergeVorbis(parsed.fields, vorbisFields(tags));
+  const body = vorbisBody(parsed.vendor, fields);
+  if (held && equal(body, held)) return { kind: "unchanged" };
 
   // The space that may be rewritten: the comment block and padding, side by side ones joined.
   const slots: { at: number; length: number }[] = [];
@@ -286,7 +366,11 @@ async function flacEdit(source: ByteSource, start: number, tags: AlbumTags): Pro
       if (padding > 0xffffff) skip("large");
       out.set(blockHead(1, padding, last), at);
     }
-    const range = changed(slot.at, await take(source, slot.at, slot.length), out);
+    const runs =
+      old && held && slot === chosen && slot === home
+        ? vorbisRuns(parsed.vendor, fields, held).map((run) => ({ ...run, from: run.from + old.at + 4 - slot.at, to: run.to + 4 }))
+        : [];
+    const range = await changed(slot.at, await take(source, slot.at, slot.length), out, runs);
     if (range) ranges.push(range);
   }
   return ranges.length ? { kind: "edit", ranges } : { kind: "unchanged" };
@@ -453,7 +537,7 @@ async function id3Edit(source: ByteSource, tags: AlbumTags): Promise<TagEdit> {
   if (frameBytes.length > body.length) skip("room");
   const after = new Uint8Array(body.length);
   after.set(frameBytes);
-  const range = changed(10, body, after);
+  const range = await changed(10, body, after, runsOf(out, body, 0));
   return range ? { kind: "edit", ranges: [range] } : { kind: "unchanged" };
 }
 
@@ -478,6 +562,29 @@ function oggCrc(page: Uint8Array): number {
 interface Page {
   at: number;
   bytes: Uint8Array;
+}
+/** Runs of a packet as runs of the file from `start` on: a page's header cuts a run in two. */
+function runsInPages(runs: Run[], pieces: Piece[], start: number): Run[] {
+  let offset = 0;
+  const placed = pieces.map(({ page, at, length }) => {
+    const piece = { offset, end: offset + length, at: page.at + at - start };
+    offset += length;
+    return piece;
+  });
+  // Runs are in order on both sides, so each side only ever goes on to later pieces.
+  let [read, written] = [0, 0];
+  return runs.flatMap(({ from, to, length }) => {
+    const out: Run[] = [];
+    for (let done = 0; done < length; ) {
+      while (placed[read]!.end <= from + done) read++;
+      while (placed[written]!.end <= to + done) written++;
+      const [source, target] = [placed[read]!, placed[written]!];
+      const part = Math.min(length - done, source.end - from - done, target.end - to - done);
+      out.push({ from: source.at + from + done - source.offset, to: target.at + to + done - target.offset, length: part });
+      done += part;
+    }
+    return out;
+  });
 }
 /** Part of a packet: where it lies in a page. */
 interface Piece {
@@ -546,9 +653,10 @@ async function oggEdit(source: ByteSource, tags: AlbumTags): Promise<TagEdit> {
   // In Opus, data after the comments with its first bit set is to be kept, not written over.
   else if (rest.length && rest[0]! & 1) skip("form");
 
+  const fields = mergeVorbis(parsed.fields, vorbisFields(tags));
   const fresh = concat([
     latin1Of(magic),
-    vorbisBody(parsed.vendor, mergeVorbis(parsed.fields, vorbisFields(tags))),
+    vorbisBody(parsed.vendor, fields),
     vorbis ? [1] : [],
   ]);
   if (equal(fresh, comment.subarray(0, fresh.length))) return { kind: "unchanged" };
@@ -564,12 +672,24 @@ async function oggEdit(source: ByteSource, tags: AlbumTags): Promise<TagEdit> {
     from += length;
     pages.set(page, copy);
   }
+  for (const copy of pages.values()) copy.set(le32Bytes(oggCrc(copy)), 22);
   const ranges: TagRange[] = [];
-  for (const [page, copy] of pages) {
-    copy.set(le32Bytes(oggCrc(copy)), 22);
-    const range = changed(page.at, page.bytes, copy);
+  const kept = vorbisRuns(parsed.vendor, fields, body).map((run) => ({
+    ...run,
+    from: run.from + magic.length,
+    to: run.to + magic.length,
+  }));
+  // The packet's pages follow one another, so a cover that moves from page to page is one range.
+  if (kept.length) {
+    const start = packets[1]![0]!.page.at;
+    const runs = runsInPages(kept, packets[1]!, start);
+    const range = await changed(start, concat([...pages.keys()].map((page) => page.bytes)), concat([...pages.values()]), runs);
     if (range) ranges.push(range);
-  }
+  } else
+    for (const [page, copy] of pages) {
+      const range = await changed(page.at, page.bytes, copy);
+      if (range) ranges.push(range);
+    }
   return ranges.length ? { kind: "edit", ranges } : { kind: "unchanged" };
 }
 
@@ -759,11 +879,11 @@ async function mp4Edit(source: ByteSource, tags: AlbumTags): Promise<TagEdit> {
       const field = atom.head === 16 ? [...be32Bytes(Math.floor(size / 2 ** 32)), ...be32Bytes(size >>> 0)] : be32Bytes(size);
       if (atom.head === 8 && size > 0xffffffff) skip("large");
       const at = atom.at + (atom.head === 16 ? 8 : 0);
-      const range = changed(at, await take(source, at, field.length), Uint8Array.from(field));
+      const range = await changed(at, await take(source, at, field.length), Uint8Array.from(field));
       if (range) ranges.push(range);
     }
   } else return skip("room");
-  const range = changed(ilst.at, await take(source, ilst.at, after.length), after);
+  const range = await changed(ilst.at, await take(source, ilst.at, after.length), after, runsOf(out, list, 8));
   if (range) ranges.push(range);
   return ranges.length ? { kind: "edit", ranges } : { kind: "unchanged" };
 }

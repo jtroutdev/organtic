@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { bufferSource, readTags } from "../core/tags.ts";
-import { albumTagsOf, planTagEdit } from "../core/tagWrite.ts";
+import { albumTagsOf, digest, planTagEdit, sideOf } from "../core/tagWrite.ts";
 import type { TagEdit } from "../core/tagWrite.ts";
 import type { Release } from "../core/music.ts";
 
@@ -85,6 +85,12 @@ function applied(file: Uint8Array, edit: TagEdit): Uint8Array {
   assert.equal(edit.kind, "edit");
   const out = Uint8Array.from(file);
   for (const range of edit.kind === "edit" ? edit.ranges : []) {
+    const { shift } = range;
+    if (shift) {
+      const held = out.slice(range.at, range.at + shift.length);
+      out.set(sideOf({ ...range, shift }, "after", held), range.at);
+      continue;
+    }
     assert.equal(range.before.length, range.after.length);
     assert.deepEqual(out.subarray(range.at, range.at + range.before.length), range.before);
     out.set(range.after, range.at);
@@ -95,7 +101,10 @@ function applied(file: Uint8Array, edit: TagEdit): Uint8Array {
 /** The file with the edit taken back, as undo does. */
 function undone(file: Uint8Array, edit: TagEdit): Uint8Array {
   const out = Uint8Array.from(file);
-  for (const range of edit.kind === "edit" ? edit.ranges : []) out.set(range.before, range.at);
+  for (const range of edit.kind === "edit" ? edit.ranges : []) {
+    const { at, before, shift } = range;
+    out.set(shift ? sideOf({ ...range, shift }, "before", out.slice(at, at + shift.length)) : before, at);
+  }
   return out;
 }
 
@@ -484,4 +493,44 @@ test("M4A: a shorter list leaves a free box of its own; no room, no list or no m
   ];
   for (const [file, reason] of cases)
     assert.deepEqual(await planTagEdit(bufferSource(file), PARANOID, true), { kind: "skip", reason }, reason);
+});
+
+/** Bytes that differ from place to place, so a cover put back a little off is noticed. */
+const varied = (length: number) => Uint8Array.from({ length }, (_, i) => (Math.imul(i, 2654435761) >>> 13) & 255);
+
+test("a cover that only moves is noted as moved, in every kind of file, and both sides can be worked out", async () => {
+  const cover = varied(300_000);
+  const letters = Buffer.from(cover).toString("base64");
+  const picture = `METADATA_BLOCK_PICTURE=${letters}`;
+  const id3 = (major: 3 | 4) =>
+    mp3(major, [frame(major, "TIT2", latin("PA")), frame(major, "APIC", bytes([0], "image/jpeg", [0, 3, 0], cover)), frame(major, "TCON", latin("Rock"))], 2048);
+  const files: Record<string, Uint8Array> = {
+    "ID3v2.3": id3(3),
+    "ID3v2.4": id3(4),
+    "a FLAC comment": flac(comments(["TITLE=PA", picture, "GENRE=Rock"]), padding(2048)),
+    M4A: m4a(atom("moov", MOOV_HEAD, udta(ilst(text("\u00a9nam", "PA"), atom("covr", data(13, cover)), text("\u00a9gen", "Rock")), atom("free", filled(2048, 0))))),
+    "Ogg Vorbis": ogg([[vorbisHead], [vorbisTags(["TITLE=PA", picture, "GENRE=Rock"], 2048), vorbisSetup], [AUDIO]]),
+    "Opus in small pages": ogg([[opusHead], [opusTags(["TITLE=PA", picture, "GENRE=Rock"], filled(2048, 0))], [AUDIO]], 16),
+  };
+  for (const [name, file] of Object.entries(files)) {
+    const edit = await planTagEdit(bufferSource(file), PARANOID, true);
+    assert.ok(edit.kind === "edit", `${name}: ${JSON.stringify(edit)}`);
+    const shifted = edit.ranges.filter((range) => range.shift);
+    assert.equal(shifted.length, 1, name);
+    const recorded = edit.ranges.reduce((sum, range) => sum + range.before.length + range.after.length, 0);
+    // Pages are cut in other places on each side, so Ogg keeps a little of each page as well.
+    assert.ok(recorded < (name.startsWith("O") ? 80_000 : 8_000), `${name}: ${recorded} bytes recorded`);
+    const tagged = applied(file, edit);
+    assert.equal(tagged.length, file.length, name);
+    endsWithAudio(tagged);
+    const { at, shift } = shifted[0]!;
+    assert.equal(await digest(file.subarray(at, at + shift!.length)), shift!.sums.before, name);
+    assert.equal(await digest(tagged.subarray(at, at + shift!.length)), shift!.sums.after, name);
+    const read = await readTags(bufferSource(tagged));
+    assert.deepEqual([read.title, read.releaseId], ["Paranoid Android", RELEASE.id], name);
+    if (name.startsWith("O")) oggPages(tagged);
+    else assert.ok(Buffer.from(tagged).includes(Buffer.from(name === "a FLAC comment" ? picture : cover)), `${name}: the cover is whole`);
+    assert.deepEqual(undone(tagged, edit), file, name);
+    assert.deepEqual(await planTagEdit(bufferSource(tagged), PARANOID, true), { kind: "unchanged" }, name);
+  }
 });

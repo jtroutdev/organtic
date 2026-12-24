@@ -10,6 +10,7 @@ import {
   createPlan,
   applyPlan,
   checkRoom,
+  TAGS_ROOM,
   history,
   messageOf,
   undoBatch,
@@ -195,6 +196,13 @@ test("a plan is checked for somewhere to go before anything moves", async (t) =>
   assert.deepEqual(await checkRoom(lib.plan, lib.journals, noHistory), [
     `The history folder cannot be changed. Permission was denied: ${lib.journals}`,
   ]);
+
+  // More tag data than one line of the record can hold is said before anything changes.
+  const [move] = lib.plan.operations.filter((op) => op.type === "move");
+  const heavy = "A".repeat(TAGS_ROOM / 2);
+  const tag = { type: "tag" as const, target: move!.target, fingerprint: move!.fingerprint, ranges: [{ at: 0, before: heavy, after: `${heavy}A` }] };
+  const [tooMuch] = await checkRoom({ ...lib.plan, operations: [...lib.plan.operations, tag] }, lib.journals);
+  assert.match(tooMuch!, /more tag data than one history record can hold/);
 
   // A drive that reports no size is not called full.
   const silent: RoomProbe = {

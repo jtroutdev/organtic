@@ -12,7 +12,7 @@ import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from "./media.ts";
 import { musicParsed, trackHints } from "./music.ts";
 import { parseMediaPath } from "./parse.ts";
 import { readTags } from "./tags.ts";
-import { fromBase64, TAG_SKIPS } from "./tagWrite.ts";
+import { digest, fromBase64, sideOf, TAG_SKIPS } from "./tagWrite.ts";
 import { ReplyTooLarge, streamBytesLimited } from "./http.ts";
 import { commonFolder, isInside } from "./paths.ts";
 import {
@@ -79,8 +79,14 @@ const isAudio = (file: string) => AUDIO_EXTENSIONS.includes(extensionOf(file));
 /** Up to `length` bytes from `offset`; fewer at the end of the file. */
 async function readAt(handle: FileHandle, offset: number, length: number) {
   const buffer = new Uint8Array(length);
-  const { bytesRead } = await handle.read(buffer, 0, length, offset);
-  return buffer.subarray(0, bytesRead);
+  let read = 0;
+  // One call may read fewer than were asked for; none at all is the end of the file.
+  while (read < length) {
+    const { bytesRead } = await handle.read(buffer, read, length - read, offset + read);
+    if (!bytesRead) break;
+    read += bytesRead;
+  }
+  return buffer.subarray(0, read);
 }
 
 /** The tags of one audio file, read through a handle that is closed again whatever happens. */
@@ -121,13 +127,59 @@ const equalBytes = (a: Uint8Array, b: Uint8Array) =>
 /** Why a track's tags were left as they are when the batch came to them; the batch goes on. */
 class TagsLeftAlone extends Error {}
 
+/** Writes all the bytes: one call may write fewer than it was given. */
+async function writeAt(handle: FileHandle, bytes: Uint8Array, at: number) {
+  for (let done = 0; done < bytes.length; )
+    done += (await handle.write(bytes, done, bytes.length - done, at + done)).bytesWritten;
+}
+
+/** A tag operation's ranges, with their bytes. */
+const rangesOf = (op: TagOperation) =>
+  op.ranges.map(({ at, before, after, shift }) => {
+    const [old, fresh] = [fromBase64(before), fromBase64(after)];
+    return { at, before: old, after: fresh, shift, length: shift?.length ?? old.length };
+  });
+
+/** Both sides of a range in full, given the bytes it held before. */
+function sidesOf(range: ReturnType<typeof rangesOf>[number], before: Uint8Array) {
+  const { shift } = range;
+  return { at: range.at, before, after: shift ? sideOf({ ...range, shift }, "after", before) : range.after };
+}
+
+/**
+ * Where the old bytes of the tag write in hand are kept until it is on the disk, for the ranges
+ * whose record says only where bytes moved: a write cut off part-way can have lost some of those.
+ * One file for the batch, beside its record, holding one track's bytes at a time.
+ */
+const heldOf = (id: string, journalDir: string) => path.join(journalDir, `${id}.tags`);
+
+async function keepOld(held: string, parts: Uint8Array[]) {
+  const made = !(await exists(held));
+  const handle = await fs.open(held, "w", 0o600);
+  try {
+    let at = 0;
+    for (const part of parts) {
+      await writeAt(handle, part, at);
+      at += part.length;
+    }
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  if (!made) return;
+  // Its name has to outlast a power cut too. Best effort: Windows does not flush a folder.
+  const folder = await fs.open(path.dirname(held), "r").catch(() => null);
+  await folder?.sync().catch(() => {});
+  await folder?.close().catch(() => {});
+}
+
 /**
  * Writes a track's tags in place: the file must be the one previewed, with one name, and each
  * range must still hold what the preview read. Opening with "r+" neither creates nor truncates.
  * `moved` is the file's link count just after this batch moved it there: some SMB servers keep
  * the old name in a hidden recycle bin, or go on counting it, so the move alone can leave two.
  */
-async function writeTags(op: TagOperation, moved?: Links) {
+async function writeTags(op: TagOperation, held: string, moved?: Links) {
   const before = await fs.lstat(op.target);
   if (!same(before, op.fingerprint))
     throw new TagsLeftAlone("The file changed since the preview, so its tags were left as they are.");
@@ -138,10 +190,15 @@ async function writeTags(op: TagOperation, moved?: Links) {
     const opened = await handle.stat();
     if (opened.ino !== before.ino || opened.dev !== before.dev)
       throw new TagsLeftAlone("The file changed since the preview, so its tags were left as they are.");
-    const ranges = op.ranges.map((range) => ({ at: range.at, before: fromBase64(range.before), after: fromBase64(range.after) }));
-    for (const range of ranges)
-      if (!equalBytes(await readAt(handle, range.at, range.before.length), range.before))
+    const ranges: (ReturnType<typeof sidesOf> & { shift: boolean })[] = [];
+    for (const range of rangesOf(op)) {
+      const now = await readAt(handle, range.at, range.length);
+      if (range.shift ? (await digest(now)) !== range.shift.sums.before : !equalBytes(now, range.before))
         throw new TagsLeftAlone("Its tags changed since the preview, so they were left as they are.");
+      ranges.push({ ...sidesOf(range, now), shift: !!range.shift });
+    }
+    const shifted = ranges.filter((range) => range.shift);
+    if (shifted.length) await keepOld(held, shifted.map((range) => range.before));
     for (const range of ranges) await writeAt(handle, range.after, range.at);
     await handle.sync();
     const { size, mtimeMs } = await handle.stat();
@@ -151,10 +208,18 @@ async function writeTags(op: TagOperation, moved?: Links) {
   }
 }
 
-/** Writes all the bytes: one call may write fewer than it was given. */
-async function writeAt(handle: FileHandle, bytes: Uint8Array, at: number) {
-  for (let done = 0; done < bytes.length; )
-    done += (await handle.write(bytes, done, bytes.length - done, at + done)).bytesWritten;
+/** What `keepOld` wrote, or nothing when there is no such file: its checksum tells whose it is. */
+async function keptOld(held: string, from: number, length: number): Promise<Uint8Array> {
+  const handle = await fs.open(held, "r").catch((error) => {
+    if (codeOf(error) === "ENOENT") return null;
+    throw error;
+  });
+  if (!handle) return new Uint8Array();
+  try {
+    return await readAt(handle, from, length);
+  } finally {
+    await handle.close();
+  }
 }
 
 const TAGS_KEPT = "It now shares its data with another file through a hard link, so the tags the batch wrote were left in it.";
@@ -166,7 +231,7 @@ const TAGS_KEPT = "It now shares its data with another file through a hard link,
  * file's too, so nothing is written and `kept` says why. Returns the file as it now is, which
  * the undo of its move trusts in place of the time recorded before the tags changed it.
  */
-async function untag(op: TagOperation, names: number): Promise<{ now: Fingerprint; kept?: string }> {
+async function untag(op: TagOperation, held: string, names: number): Promise<{ now: Fingerprint; kept?: string }> {
   const stat = await fs.lstat(op.target).catch((error) => {
     if (codeOf(error) === "ENOENT") return null;
     throw error;
@@ -178,16 +243,40 @@ async function untag(op: TagOperation, names: number): Promise<{ now: Fingerprin
   try {
     const opened = await handle.stat();
     if (opened.ino !== stat.ino || opened.dev !== stat.dev) throw changed();
-    const ranges = op.ranges.map((range) => ({ at: range.at, before: fromBase64(range.before), after: fromBase64(range.after) }));
+    const edited = () => new Error(`Tags changed since the batch; recovery stopped: ${op.target}`);
+    const ranges: ReturnType<typeof sidesOf>[] = [];
+    const shifted: Uint8Array[] = [];
     let restore = false;
-    for (const { at, before, after } of ranges) {
-      const now = await readAt(handle, at, before.length);
-      if (now.length !== before.length || !now.every((byte, i) => byte === before[i] || byte === after[i]))
-        throw new Error(`Tags changed since the batch; recovery stopped: ${op.target}`);
-      restore ||= !equalBytes(now, before);
+    // Where the next range's old bytes start in the file `keepOld` wrote.
+    let from = 0;
+    for (const range of rangesOf(op)) {
+      const now = await readAt(handle, range.at, range.length);
+      let old: Uint8Array = range.before;
+      // Known by its checksum to be one side or the other, so no byte needs looking at.
+      let whole = false;
+      if (range.shift) {
+        const { sums } = range.shift;
+        const sum = await digest(now);
+        if (sum === sums.before) old = now;
+        else if (sum === sums.after) old = sideOf({ ...range, shift: range.shift }, "before", now);
+        // A write cut off part-way: its old bytes were kept before it began.
+        else old = await keptOld(held, from, range.length);
+        if (sum !== sums.before && (await digest(old)) !== sums.before) throw edited();
+        whole = sum === sums.before || sum === sums.after;
+        restore ||= sum !== sums.before;
+        shifted.push(old);
+        from += range.length;
+      }
+      const sides = sidesOf(range, old);
+      if (!whole) {
+        if (now.length !== old.length || !now.every((byte, i) => byte === sides.before[i] || byte === sides.after[i])) throw edited();
+        restore ||= !equalBytes(now, old);
+      }
+      ranges.push(sides);
     }
     const kept = restore && Math.max(stat.nlink, opened.nlink) > names ? TAGS_KEPT : undefined;
     if (restore && !kept) {
+      if (shifted.length) await keepOld(held, shifted);
       for (const { at, before } of ranges) await writeAt(handle, before, at);
       await handle.sync();
       // The file's old time, so it is as it was. Best effort: the move's undo goes by what it now is.
@@ -603,6 +692,8 @@ async function noReplaceMove(op: Omit<MoveOperation, "type">, io: FileOps): Prom
 export type RoomProbe = Pick<typeof fs, "statfs" | "access">;
 // A poster or backdrop is usually well under this; the real size is not known until it arrives.
 const ARTWORK_ROOM = 2 * 1024 * 1024;
+/** The most tag data a batch may record, in base64 characters. V8 holds about 500 million in one string. */
+export const TAGS_ROOM = 128 * 1024 * 1024;
 const megabytes = (bytes: number) =>
   bytes < 1024 * 1024 ? "under 1 MB" : `${Math.ceil(bytes / (1024 * 1024))} MB`;
 
@@ -630,8 +721,14 @@ export async function checkRoom(
       existing = path.dirname(existing);
     needs.set(existing, (needs.get(existing) ?? 0) + bytes);
   };
-  // The plan is written to the record once, and each change adds a line or two.
-  await need(journalDir, Buffer.byteLength(JSON.stringify(plan)) + plan.operations.length * 128);
+  // The plan is one line of the record, held in memory as it is written and read.
+  const ranges = plan.operations.flatMap((op) => (op.type === "tag" ? op.ranges : []));
+  if (ranges.reduce((sum, range) => sum + range.before.length + range.after.length, 0) > TAGS_ROOM)
+    return ["This batch changes more tag data than one history record can hold. Apply fewer albums at a time, or turn off Write album tags."];
+  // The plan is written to the record once, and each change adds a line or two. One track's old
+  // tags are kept beside it while they are written.
+  const held = ranges.reduce((most, range) => Math.max(most, range.shift?.length ?? 0), 0);
+  await need(journalDir, Buffer.byteLength(JSON.stringify(plan)) + plan.operations.length * 128 + held);
   for (const op of plan.operations) {
     // A tag is written over bytes already there; it needs no room.
     if (op.type === "rmdir" || op.type === "tag") continue;
@@ -688,9 +785,15 @@ export class BatchNotStarted extends Error {
 
 /**
  * The newest journal format this build reads. A batch that writes tags is recorded as version 2,
- * so a build that cannot undo tags refuses it; any other batch is still version 1.
+ * so a build that cannot undo tags refuses it, and one that moves a cover within a file's tags as
+ * version 3, for the same reason; any other batch is still version 1.
  */
-export const JOURNAL_VERSION = 2;
+export const JOURNAL_VERSION = 3;
+const versionOf = ({ operations }: Plan) =>
+  operations.reduce((version, op) => {
+    if (op.type !== "tag") return version;
+    return op.ranges.some((range) => range.shift) ? 3 : Math.max(version, 2);
+  }, 1);
 
 /**
  * Applies a plan. When `signal` is aborted, the operation in hand finishes and the batch
@@ -721,8 +824,7 @@ export async function applyPlan(
     await fs.writeFile(journal, "", { flag: "wx", mode: 0o600 });
     created = true;
     writer = await JournalWriter.open(journal);
-    const version = plan.operations.some((op) => op.type === "tag") ? 2 : 1;
-    await writer.write({ type: "plan", version, plan });
+    await writer.write({ type: "plan", version: versionOf(plan), plan });
     await writer.flush();
   } catch (error) {
     // The record is written before the first change, so a batch without one never began.
@@ -734,7 +836,7 @@ export async function applyPlan(
       { cause: error },
     );
   }
-  return runPlan(plan, writer, io, signal, onProgress);
+  return runPlan(plan, writer, heldOf(plan.id, journalDir), io, signal, onProgress);
 }
 
 /** Rechecks the entire batch before touching the first file. */
@@ -765,6 +867,7 @@ async function checkPlan(plan: Plan, journalDir: string) {
 async function runPlan(
   plan: Plan,
   journal: JournalWriter,
+  held: string,
   io: FileOps,
   signal?: AbortSignal,
   onProgress?: Progress,
@@ -777,6 +880,8 @@ async function runPlan(
   // Each file this batch moved, by its new name, with its link counts for the tag write after.
   const moves = new Map<string, Links>();
   const tagged = new Set(plan.operations.flatMap((op) => (op.type === "tag" ? [op.target] : [])));
+  // Whether a tag write ended part-way, so undo may need the bytes kept for it.
+  let cut = false;
   const total = plan.operations.length;
   // Files this batch wrote whose contents may not be on the disk yet. Each is flushed before
   // the record that says it was written, so undo never finds one cut short.
@@ -820,10 +925,13 @@ async function runPlan(
           if (tagged.has(op.target)) saved = { names: links.after };
         } else if (op.type === "tag") {
           try {
-            saved = await writeTags(op, moves.get(op.target));
+            saved = await writeTags(op, held, moves.get(op.target));
           } catch (error) {
             // The file stays where the batch put it, with the tags it had.
-            if (!(error instanceof TagsLeftAlone)) throw error;
+            if (!(error instanceof TagsLeftAlone)) {
+              cut = true;
+              throw error;
+            }
             skipped = error.message;
           }
         } else if (op.type === "download") {
@@ -901,6 +1009,7 @@ async function runPlan(
     return { id: plan.id, completed, warnings, renamed, stopped: messageOf(error) };
   } finally {
     await journal.close().catch(() => {});
+    if (!cut) await fs.rm(held, { force: true }).catch(() => {});
   }
 }
 
@@ -1174,6 +1283,7 @@ export async function removeBatch(id: string, journalDir: string) {
       "This batch stopped part-way. Undo it first, so the files it moved can still be put back.",
     );
   await fs.unlink(file);
+  await fs.rm(heldOf(id, journalDir), { force: true }).catch(() => {});
 }
 
 /**
@@ -1288,7 +1398,7 @@ export async function undoBatch(
           continue;
         }
         const moved = move && ended.get(move.index);
-        const { now, kept } = await untag(op, (moved?.type === "done" && moved.names) || 1);
+        const { now, kept } = await untag(op, heldOf(id, journalDir), (moved?.type === "done" && moved.names) || 1);
         untagged.set(op.target, now);
         await putBack(index, { mtimeMs: now.mtimeMs, ...(kept ? { message: kept } : {}) });
         continue;
@@ -1349,6 +1459,7 @@ export async function undoBatch(
       await putBack(index);
     }
     await journal.write({ type: "undone" });
+    await fs.rm(heldOf(id, journalDir), { force: true }).catch(() => {});
   } finally {
     await journal.flush().catch(() => {});
     await journal.close().catch(() => {});
