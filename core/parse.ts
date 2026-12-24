@@ -166,28 +166,55 @@ const tidy = (text: string) =>
  * How alike two titles are, from 0 to 1. Forgives typos, punctuation, a name cut short
  * and release text left after it; only the same title scores 1.
  */
-export function titleSimilarity(a: string, b: string): number {
-  const left = normalizeTitle(a),
-    right = normalizeTitle(b);
+export const titleSimilarity = (a: string, b: string): number =>
+  normalizedSimilarity(normalizeTitle(a), normalizeTitle(b));
+
+/** The most of a title compared letter by letter; the work grows with the square of this. */
+const COMPARED = 200;
+/** Two rows of the comparison, used again for each: a large album makes hundreds of thousands. */
+const ROWS: [Uint16Array, Uint16Array] = [new Uint16Array(COMPARED + 1), new Uint16Array(COMPARED + 1)];
+const FAR = 1000;
+
+/**
+ * `titleSimilarity` for titles already through `normalizeTitle`. A score under `least` may be
+ * given as 0, which is much quicker for the many titles that are nothing alike.
+ */
+export function normalizedSimilarity(left: string, right: string, least = 0): number {
   if (!left || !right) return 0;
   if (left === right) return 1;
-  const [short, long] = left.length < right.length ? [left, right] : [right, left];
+  let [short, long] = left.length < right.length ? [left, right] : [right, left];
   // One inside the other on word boundaries; the more of it that is covered, the better.
   if (short.length >= 6 && ` ${long} `.includes(` ${short} `))
     return 0.8 + (0.1 * short.length) / long.length;
   // Otherwise the share of characters an edit would leave alone.
-  let row = Array.from({ length: short.length + 1 }, (_, index) => index);
+  [short, long] = [short.slice(0, COMPARED), long.slice(0, COMPARED)];
+  // The most edits that can still reach `least`; one more allows for rounding.
+  const most = Math.floor((1 - least) * long.length) + 1;
+  if (long.length - short.length > most) return 0;
+  const across = short.length;
+  let [row, next] = ROWS;
+  for (let j = 0; j <= across; j++) row[j] = j;
   for (let i = 1; i <= long.length; i++) {
-    const next = [i];
-    for (let j = 1; j <= short.length; j++)
-      next[j] = Math.min(
-        row[j]! + 1,
-        next[j - 1]! + 1,
-        row[j - 1]! + (long[i - 1] === short[j - 1] ? 0 : 1),
-      );
-    row = next;
+    // Further from the diagonal than `most`, a cell holds more edits than that.
+    const from = Math.max(1, i - most);
+    const to = Math.min(across, i + most);
+    const letter = long.charCodeAt(i - 1);
+    let left = from === 1 ? i : FAR;
+    let best = left;
+    next[from - 1] = left;
+    for (let j = from; j <= to; j++) {
+      const swap = row[j - 1]! + (letter === short.charCodeAt(j - 1) ? 0 : 1);
+      const add = Math.min(left, row[j]!) + 1;
+      left = swap < add ? swap : add;
+      next[j] = left;
+      if (left < best) best = left;
+    }
+    if (to < across) next[to + 1] = FAR;
+    // Later rows never hold fewer edits than the best of this one.
+    if (best > most) return 0;
+    [row, next] = [next, row];
   }
-  return Math.min(0.89, 1 - row[short.length]! / long.length);
+  return Math.min(0.89, 1 - row[across]! / long.length);
 }
 
 function skipReason(stem: string): SkipReason | null {

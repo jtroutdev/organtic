@@ -12,3 +12,16 @@ export const giveWay = () =>
 
 /** How many files a loop over a library handles between calls to `giveWay`. */
 export const YIELD_EVERY = 500;
+
+/**
+ * For work whose steps differ much in length: call what this returns between steps, and it gives
+ * way once `ms` milliseconds of work have gone by since the last time.
+ */
+export function givingWay(ms = 15) {
+  let since = performance.now();
+  return async () => {
+    if (performance.now() - since < ms) return;
+    await giveWay();
+    since = performance.now();
+  };
+}

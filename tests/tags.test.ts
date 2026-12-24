@@ -276,3 +276,29 @@ test("damaged and random input never throws", async () => {
     assert.equal(typeof tags, "object");
   }
 });
+
+test("a file made of tiny fields or boxes is read only so far", async () => {
+  // Only the first few thousand comments are looked at.
+  const many = flac(["TITLE=Song", ...Array.from({ length: 5000 }, () => ""), "ARTIST=Late"]);
+  const tags = await readTags(bufferSource(many));
+  assert.deepEqual([tags.title, tags.artist], ["Song", undefined]);
+  // 100 items of 4,000 empty boxes: without a limit, each box is a read of its own.
+  const item = mp4Box("----", ...Array.from({ length: 4000 }, () => mp4Box("free")));
+  const list = Buffer.concat([mp4Text("\u00a9nam", "Song"), ...Array.from({ length: 100 }, () => item)]);
+  const wrap = (type: string, body: Uint8Array) => Buffer.concat([Buffer.from([...be32(8 + body.length)]), Buffer.from(type, "latin1"), body]);
+  const file = Buffer.concat([
+    mp4Box("ftyp", "M4A "),
+    wrap("moov", wrap("udta", wrap("meta", Buffer.concat([Buffer.alloc(4), wrap("ilst", list)])))),
+  ]);
+  const source = bufferSource(file);
+  let reads = 0;
+  const read = await readTags({
+    size: source.size,
+    read: (offset, length) => {
+      reads++;
+      return source.read(offset, length);
+    },
+  });
+  assert.equal(read.title, "Song", "what came before the limit is kept");
+  assert.ok(reads <= 8192 + 1, `${reads} reads`);
+});

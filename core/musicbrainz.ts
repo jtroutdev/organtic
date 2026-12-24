@@ -80,13 +80,18 @@ export function coverArtOf(release: { id: string; releaseGroupId?: string }): { 
   return { posterThumbUrl: own, posterUrl: group ? `https://coverartarchive.org/release-group/${group}/front-250` : own };
 }
 
-const text = (value: unknown) => (typeof value === "string" ? value.trim().slice(0, 500) : "");
+/** The longest title, name or credit kept. */
+const LONGEST = 500;
+/** Text without what does not show: control characters, a zero byte among them, and marks that turn its direction. */
+const shown = (value: unknown) =>
+  typeof value === "string" ? value.replace(/ ?\p{Cc}+ ?/gu, " ").replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "") : "";
+const text = (value: unknown) => shown(value).trim().slice(0, LONGEST).trim();
 const whole = (value: unknown, max: number) =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= max ? value : undefined;
 
 /** An artist credit as it reads: "Artist A feat. Artist B". */
 const creditOf = (credits: ArtistCredit[] | undefined) =>
-  Array.isArray(credits) ? credits.map((credit) => `${text(credit.name)}${credit.joinphrase ?? ""}`).join("").trim() : "";
+  Array.isArray(credits) ? text(credits.map((credit) => `${text(credit.name)}${shown(credit.joinphrase)}`).join("")) : "";
 
 /** "CD", "2×CD", "CD + DVD"; formats MusicBrainz does not know are "Unknown medium". */
 function formatOf(media: MbMedium[] | undefined): string {
@@ -95,7 +100,7 @@ function formatOf(media: MbMedium[] | undefined): string {
     const format = text(medium.format) || "Unknown medium";
     counts.set(format, (counts.get(format) ?? 0) + 1);
   }
-  return [...counts].map(([format, count]) => (count > 1 ? `${count}×${format}` : format)).join(" + ");
+  return text([...counts].map(([format, count]) => (count > 1 ? `${count}×${format}` : format)).join(" + "));
 }
 
 /** A value Lucene reads as one quoted phrase, whatever it holds. */
@@ -120,7 +125,7 @@ function candidateOf(release: MbRelease): ReleaseCandidate | undefined {
   const media = Array.isArray(release.media) ? release.media : [];
   const trackCount =
     whole(release["track-count"], 9999) ??
-    media.reduce((sum, medium) => sum + (whole(medium["track-count"], 999) ?? 0), 0);
+    Math.min(9999, media.reduce((sum, medium) => sum + (whole(medium["track-count"], 999) ?? 0), 0));
   return {
     id,
     title,

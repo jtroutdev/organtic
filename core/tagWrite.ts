@@ -10,7 +10,7 @@
  * cannot parse exactly is skipped rather than rewritten.
  */
 import type { Release, ReleaseTrack } from "./music.ts";
-import type { ByteSource } from "./tags.ts";
+import { MOST_FIELDS, type ByteSource } from "./tags.ts";
 import type { Shift } from "./types.ts";
 
 /** What Organtic writes into a track: the album fields MusicBrainz gave for it. */
@@ -247,6 +247,8 @@ function readVorbis(body: Uint8Array): { vendor: Uint8Array; fields: Uint8Array[
   const vendor = body.subarray(4, offset);
   const count = le32(body, offset);
   offset += 4;
+  // Each field takes four bytes at least, so a count past that is damage and not many fields.
+  if (count > MOST_FIELDS) skip(count * 4 > body.length - offset ? "damaged" : "form");
   const fields: Uint8Array[] = [];
   for (let i = 0; i < count; i++) {
     if (offset + 4 > body.length) skip("damaged");
@@ -505,6 +507,7 @@ async function id3Edit(source: ByteSource, tags: AlbumTags): Promise<TagEdit> {
   let offset = 0;
   while (offset < body.length && body[offset] !== 0) {
     if (offset + 10 > body.length) skip("damaged");
+    if (frames.length >= MOST_FIELDS) skip("form");
     const id = ascii(body, offset, 4);
     if (!/^[A-Z0-9]{4}$/.test(id)) skip("damaged");
     const length = major === 4 ? synchsafe(body, offset + 4) : be32(body, offset + 4);
@@ -732,6 +735,7 @@ function boxesIn(bytes: Uint8Array, start: number, end: number) {
   const out: { type: string; at: number; start: number; end: number }[] = [];
   for (let at = start; at < end; ) {
     if (at + 8 > end) skip("damaged");
+    if (out.length >= MOST_FIELDS) skip("form");
     const size = be32(bytes, at);
     if (size === 0 || size === 1) skip("form");
     if (size < 8 || at + size > end) skip("damaged");

@@ -38,6 +38,13 @@ export function bufferSource(bytes: Uint8Array): ByteSource {
 
 /** The most any one file is read for its tags; embedded artwork is skipped, not read. */
 const BUDGET = 4 * 1024 * 1024;
+/**
+ * The most separate reads for one file: a file made of tiny boxes or pages would otherwise be
+ * read a few bytes at a time until the budget is spent.
+ */
+const MOST_READS = 8192;
+/** The most comments, or ID3 frames, looked at in one file. Real files hold a few dozen. */
+export const MOST_FIELDS = 4096;
 /** The longest text field kept. */
 const TEXT_LIMIT = 500;
 const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -45,10 +52,11 @@ const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** A source that stops reading once the budget is spent. */
 function budgeted(source: ByteSource) {
   let left = BUDGET;
+  let reads = 0;
   return {
     size: source.size,
     async read(offset: number, length: number): Promise<Uint8Array> {
-      if (offset < 0 || offset >= source.size || length <= 0 || left <= 0) return new Uint8Array();
+      if (offset < 0 || offset >= source.size || length <= 0 || left <= 0 || ++reads > MOST_READS) return new Uint8Array();
       const want = Math.min(length, left, source.size - offset);
       left -= want;
       return source.read(offset, want);
@@ -225,7 +233,7 @@ async function readId3v2(reader: Reader, at: number, tags: AudioTags) {
   else if (flags & 0x40 && major === 4) offset = synchsafe(body, 0);
   const idLength = major === 2 ? 3 : 4;
   const headLength = major === 2 ? 6 : 10;
-  while (offset + headLength <= body.length) {
+  for (let frames = 0; frames < MOST_FIELDS && offset + headLength <= body.length; frames++) {
     if (body[offset] === 0) break; // padding
     const id = ascii(body, offset, idLength);
     if (!/^[A-Z0-9]+$/.test(id)) break;
@@ -279,7 +287,7 @@ function readVorbisComment(bytes: Uint8Array, tags: AudioTags) {
   if (offset + 4 > bytes.length) return;
   const count = le32(bytes, offset);
   offset += 4;
-  for (let i = 0; i < count && offset + 4 <= bytes.length; i++) {
+  for (let i = 0; i < Math.min(count, MOST_FIELDS) && offset + 4 <= bytes.length; i++) {
     const length = le32(bytes, offset);
     offset += 4;
     if (offset + length > bytes.length) return;
@@ -446,7 +454,12 @@ async function mp4Data(reader: Reader, item: Box): Promise<{ type: number; value
 
 async function readMp4(reader: Reader, tags: AudioTags) {
   let moov: Box | undefined;
-  for await (const box of boxes(reader, 0, reader.size)) if (box.type === "moov") moov = box;
+  // A file has one; those after it, thousands in a fragmented file, are not looked at.
+  for await (const box of boxes(reader, 0, reader.size))
+    if (box.type === "moov") {
+      moov = box;
+      break;
+    }
   if (!moov) return;
   const header = await child(reader, moov, "mvhd");
   if (header) {
