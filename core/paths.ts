@@ -27,7 +27,8 @@ export function pathParts(path: string): [folder: string, name: string, ending: 
  * empty string, and a path that already ends in a separator loses its last segment.
  */
 export function parentOf(value: string): string {
-  return value.replace(/[\\/]?[^\\/]*$/, "");
+  // Asked for several times per file of a library, so found from the end, not by a pattern.
+  return value.slice(0, Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\"), 0));
 }
 
 /** Which separator a path is written with: a backslash only if it holds one. */

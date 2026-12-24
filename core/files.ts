@@ -7,6 +7,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { STOPPED, STOPPED_BEFORE, UNDO_STOPPED } from "./batch.ts";
 import type { BatchResult, Unmade } from "./batch.ts";
+import { giveWay, YIELD_EVERY } from "./giveWay.ts";
 import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from "./media.ts";
 import { musicParsed, trackHints } from "./music.ts";
 import { parseMediaPath } from "./parse.ts";
@@ -18,13 +19,11 @@ import {
   createPlan as planWith,
   entriesOf as readNames,
   exists as statOf,
-  giveWay,
   isArtworkUrl,
   codeOf,
   key,
   messageOf,
   PLAIN,
-  YIELD_EVERY,
 } from "./plan.ts";
 import type { PlanEnv, PlanFs, PlanStat, PathOps } from "./plan.ts";
 export { messageOf };

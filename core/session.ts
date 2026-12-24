@@ -1,3 +1,4 @@
+import { giveWay } from "./giveWay.ts";
 import { groupFiles, rankCandidates } from "./group.ts";
 import { assignTracks, groupAlbums, rankReleases, trackNumberErrors } from "./music.ts";
 import type { BatchResult } from "./batch.ts";
@@ -207,6 +208,8 @@ export class Session {
   private waitTimer: ReturnType<typeof setTimeout> | undefined;
   private waiting: LookupJob[] = [];
   private active = new Set<LookupJob>();
+  /** The next lookups are about to start, once other work has had a turn. */
+  private pausing = false;
   private providers: Providers;
   private planner: Planner;
   private settings: AppSettings;
@@ -644,9 +647,22 @@ export class Session {
       void this.carryOut(job.group, job.work).then(() => {
         this.active.delete(job);
         this.over(job);
-        this.pump();
+        void this.pumpSoon();
       });
     }
+  }
+
+  /**
+   * Starts the next lookups once other work has had a turn. Answers kept from an earlier lookup
+   * come back at once, so without this a whole library's would run as one piece of work. Lookups
+   * that end in the same turn share one pause; one each would start more every time.
+   */
+  private async pumpSoon() {
+    if (this.pausing || !this.waiting.length) return;
+    this.pausing = true;
+    await giveWay();
+    this.pausing = false;
+    this.pump();
   }
 
   /** Counts a queued lookup as done. */

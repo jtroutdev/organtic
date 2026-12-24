@@ -320,3 +320,20 @@ test("a confirmed match is saved as confirmed while its names are looked up agai
   await choosing;
   assert.equal(find("Severance").status, "confirmed");
 });
+
+test("lookups answered from what was kept let other work run between them", async (t) => {
+  const { session, window, asked, add } = await setup(t);
+  const names = Array.from({ length: 30 }, (_, index) => `Kept.Number${"abcdefghijklmnopqrstuvwxyzABCD"[index]}${index % 2 ? "x" : "y"}.S01E01`);
+  await add(...names);
+  await session.settled();
+  const before = asked.length;
+  session.clear();
+  await add(...names);
+  // One turn of the event loop: a click or a timer waiting for its turn gets it here.
+  await new Promise((resolve) => setImmediate(resolve));
+  const { lookups } = session.state();
+  assert.ok(lookups && lookups.done < lookups.total, "every lookup ran before anything else could");
+  await session.settled();
+  assert.equal(asked.length, before, "the second time, nothing was asked again");
+  assert.equal(window.groups.length, session.state().groups.length);
+});
