@@ -142,7 +142,7 @@ async function writeTags(op: TagOperation, moved?: Links) {
     for (const range of ranges)
       if (!equalBytes(await readAt(handle, range.at, range.before.length), range.before))
         throw new TagsLeftAlone("Its tags changed since the preview, so they were left as they are.");
-    for (const range of ranges) await handle.write(range.after, 0, range.after.length, range.at);
+    for (const range of ranges) await writeAt(handle, range.after, range.at);
     await handle.sync();
     const { size, mtimeMs } = await handle.stat();
     return { size, mtimeMs };
@@ -151,33 +151,50 @@ async function writeTags(op: TagOperation, moved?: Links) {
   }
 }
 
+/** Writes all the bytes: one call may write fewer than it was given. */
+async function writeAt(handle: FileHandle, bytes: Uint8Array, at: number) {
+  for (let done = 0; done < bytes.length; )
+    done += (await handle.write(bytes, done, bytes.length - done, at + done)).bytesWritten;
+}
+
+const TAGS_KEPT = "It now shares its data with another file through a hard link, so the tags the batch wrote were left in it.";
+
 /**
- * Puts a track's old tag bytes back, if what is there is what the batch wrote (or the write
- * never happened), and its old modified time with them. Returns the file as it now is, which
+ * Puts a track's old tag bytes back, and its old modified time with them. What is there must be
+ * what the batch wrote, or a mix of that and the old bytes, as a write cut off part-way leaves.
+ * A file with more than `names` names has gained one since the batch: its data is another
+ * file's too, so nothing is written and `kept` says why. Returns the file as it now is, which
  * the undo of its move trusts in place of the time recorded before the tags changed it.
  */
-async function untag(op: TagOperation): Promise<Fingerprint> {
+async function untag(op: TagOperation, names: number): Promise<{ now: Fingerprint; kept?: string }> {
   const stat = await fs.lstat(op.target).catch((error) => {
     if (codeOf(error) === "ENOENT") return null;
     throw error;
   });
   if (!stat) throw new Error(`The tagged file is missing; recovery stopped: ${op.target}`);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== op.fingerprint.size)
-    throw new Error(`Tagged file changed; recovery stopped: ${op.target}`);
+  const changed = () => new Error(`Tagged file changed; recovery stopped: ${op.target}`);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== op.fingerprint.size) throw changed();
   const handle = await fs.open(op.target, "r+");
   try {
+    const opened = await handle.stat();
+    if (opened.ino !== stat.ino || opened.dev !== stat.dev) throw changed();
     const ranges = op.ranges.map((range) => ({ at: range.at, before: fromBase64(range.before), after: fromBase64(range.after) }));
-    const now = await Promise.all(ranges.map((range) => readAt(handle, range.at, range.before.length)));
-    if (!ranges.every((range, i) => equalBytes(now[i]!, range.before))) {
-      if (!ranges.every((range, i) => equalBytes(now[i]!, range.after) || equalBytes(now[i]!, range.before)))
+    let restore = false;
+    for (const { at, before, after } of ranges) {
+      const now = await readAt(handle, at, before.length);
+      if (now.length !== before.length || !now.every((byte, i) => byte === before[i] || byte === after[i]))
         throw new Error(`Tags changed since the batch; recovery stopped: ${op.target}`);
-      for (const range of ranges) await handle.write(range.before, 0, range.before.length, range.at);
+      restore ||= !equalBytes(now, before);
+    }
+    const kept = restore && Math.max(stat.nlink, opened.nlink) > names ? TAGS_KEPT : undefined;
+    if (restore && !kept) {
+      for (const { at, before } of ranges) await writeAt(handle, before, at);
       await handle.sync();
       // The file's old time, so it is as it was. Best effort: the move's undo goes by what it now is.
-      await handle.utimes(stat.atime, new Date(op.fingerprint.mtimeMs)).catch(() => {});
+      await handle.utimes(opened.atime, new Date(op.fingerprint.mtimeMs)).catch(() => {});
     }
     const { dev, ino, size, mtimeMs } = await handle.stat();
-    return { dev, ino, size, mtimeMs };
+    return { now: { dev, ino, size, mtimeMs }, ...(kept ? { kept } : {}) };
   } finally {
     await handle.close();
   }
@@ -759,6 +776,7 @@ async function runPlan(
   const renamed: { from: string; to: string }[] = [];
   // Each file this batch moved, by its new name, with its link counts for the tag write after.
   const moves = new Map<string, Links>();
+  const tagged = new Set(plan.operations.flatMap((op) => (op.type === "tag" ? [op.target] : [])));
   const total = plan.operations.length;
   // Files this batch wrote whose contents may not be on the disk yet. Each is flushed before
   // the record that says it was written, so undo never finds one cut short.
@@ -793,10 +811,14 @@ async function runPlan(
         // Windows will not rename or remove a folder while a file inside it is open, and the
         // files this batch wrote are held open until they are flushed.
         if (op.type === "rename" || op.type === "rmdir") await settle();
-        let saved: { size: number; mtimeMs: number } | undefined;
+        let saved: { size?: number; mtimeMs?: number; names?: number } | undefined;
         let skipped: string | undefined;
-        if (op.type === "move") moves.set(op.target, await noReplaceMove(op, io));
-        else if (op.type === "tag") {
+        if (op.type === "move") {
+          const links = await noReplaceMove(op, io);
+          moves.set(op.target, links);
+          // Undo compares this with the names the file has by then; see `untag`.
+          if (tagged.has(op.target)) saved = { names: links.after };
+        } else if (op.type === "tag") {
           try {
             saved = await writeTags(op, moves.get(op.target));
           } catch (error) {
@@ -956,6 +978,8 @@ async function readBatch(file: string) {
   const started = new Uint8Array(count);
   // The last completion or skip recorded for each operation.
   const last = Array.from<JournalEvent & { type: "done" | "skipped" }>({ length: count });
+  // What undo left as the batch made it, with why.
+  const kept = new Map<number, string>();
   let finished = false;
   let undone = false;
   let failed: (JournalEvent & { type: "failed" }) | undefined;
@@ -964,6 +988,7 @@ async function readBatch(file: string) {
     else if (event.type === "done" || event.type === "skipped") last[event.index] = event;
     else if (event.type === "complete") finished = true;
     else if (event.type === "undone") undone = true;
+    else if (event.type === "undo-done" && event.message) kept.set(event.index, event.message);
     else if (event.type === "failed") failed ??= event;
   }
   // Without a recorded failure the app itself stopped: closed, crashed, or lost power.
@@ -972,8 +997,9 @@ async function readBatch(file: string) {
     : (failed?.message ?? "The app closed before the batch finished.");
   const outcomeOf = (index: number): Pick<BatchChange, "outcome" | "message"> => {
     const recorded = last[index];
-    if (recorded?.type === "done") return { outcome: "done" };
-    if (recorded?.type === "skipped") return { outcome: "skipped", message: recorded.message };
+    const message = kept.get(index) ?? (recorded?.type === "skipped" ? recorded.message : undefined);
+    if (recorded?.type === "done") return { outcome: "done", ...(message ? { message } : {}) };
+    if (recorded?.type === "skipped") return { outcome: "skipped", message };
     if (!started[index]) return { outcome: "pending" };
     // Announced with others but never begun: the batch stopped before reaching it.
     if (failed?.started !== undefined && index > failed.started) return { outcome: "pending" };
@@ -1179,8 +1205,20 @@ export async function undoBatch(
   onProgress?.(0, todo.length);
   // Tracks whose tags were put back, as they now are: the undo of their move goes by this.
   const untagged = new Map<string, Fingerprint>();
-  const putBack = async (index: number) => {
-    await journal.write({ type: "undo-done", index });
+  // Each tagged track's move, and how the batch left each move and tag write.
+  const moveTo = new Map<string, { index: number; op: MoveOperation }>();
+  for (const [index, op] of plan.operations.entries())
+    if (op.type === "move") moveTo.set(op.target, { index, op });
+  const ended = new Map<number, JournalEvent & { type: "done" | "skipped" }>();
+  for (const event of events) {
+    if (event.type === "done" || event.type === "skipped") ended.set(event.index, event);
+    // An undo that stopped part-way had put these back already.
+    if (event.type !== "undo-done" || event.mtimeMs === undefined) continue;
+    const op = plan.operations[event.index];
+    if (op?.type === "tag") untagged.set(op.target, { ...op.fingerprint, mtimeMs: event.mtimeMs });
+  }
+  const putBack = async (index: number, how: { mtimeMs?: number; message?: string } = {}) => {
+    await journal.write({ type: "undo-done", index, ...how });
     onProgress?.(++finished, todo.length);
   };
   try {
@@ -1238,8 +1276,21 @@ export async function undoBatch(
         continue;
       }
       if (op.type === "tag") {
-        untagged.set(op.target, await untag(op));
-        await putBack(index);
+        const end = ended.get(index);
+        const move = moveTo.get(op.target);
+        // Left alone by the batch, or announced and never reached because its move was not made
+        // either: the tags are not this batch's, and there may be no file at the target.
+        const reached =
+          end?.type === "done" ||
+          (!end && !!(await exists(op.target)) && !(move && same(await exists(move.op.source), move.op.fingerprint)));
+        if (!reached) {
+          await putBack(index);
+          continue;
+        }
+        const moved = move && ended.get(move.index);
+        const { now, kept } = await untag(op, (moved?.type === "done" && moved.names) || 1);
+        untagged.set(op.target, now);
+        await putBack(index, { mtimeMs: now.mtimeMs, ...(kept ? { message: kept } : {}) });
         continue;
       }
       if (op.type === "rmdir") {
