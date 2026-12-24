@@ -142,7 +142,7 @@ test("editions rank by track count, and only an exact count is a confident match
   assert.equal(rankReleases(wanted, [candidate("x", "Albun", "Artist", 12), candidate("y", "Albums", "Artist", 12)]).confident, false);
 });
 
-test("files are placed by number and title, then title, then number, and the rest say why not", () => {
+test("files are placed by number and title, then title, then number, and the rest say why not", async () => {
   const album = release("r", [
     [1, 1, "Intro"],
     [1, 2, "Song"],
@@ -161,7 +161,7 @@ test("files are placed by number and title, then title, then number, and the res
     file("dupe", "/music/A/Album/05 Something Else.flac"),
     file("lost", "/music/A/Album/Bonus.flac"),
   ];
-  const placed = assignTracks(files, album);
+  const placed = await assignTracks(files, album);
   const where = (id: string) => {
     const result = placed.get(id)!;
     return "track" in result ? result.track.position : result.error;
@@ -174,18 +174,18 @@ test("files are placed by number and title, then title, then number, and the res
   assert.match(String(where("lost")), /No track of this release fits/);
 });
 
-test("on a multi-disc release a number with no disc counts only when it is unique", () => {
+test("on a multi-disc release a number with no disc counts only when it is unique", async () => {
   const album = release("r", [
     [1, 1, "One"],
     [1, 2, "Two"],
     [2, 1, "Three"],
   ]);
-  const placed = assignTracks([file("x", "/music/A/Album/02 Untitled.flac"), file("y", "/music/A/Album/01 Untitled.flac")], album);
+  const placed = await assignTracks([file("x", "/music/A/Album/02 Untitled.flac"), file("y", "/music/A/Album/01 Untitled.flac")], album);
   assert.equal((placed.get("x") as { track: ReleaseTrack }).track.title, "Two");
   assert.match((placed.get("y") as { error: string }).error, /No track/);
 });
 
-test("numbers given by hand place a file by them alone, or say why they cannot", () => {
+test("numbers given by hand place a file by them alone, or say why they cannot", async () => {
   const album = release("r", [
     [1, 1, "Intro"],
     [1, 2, "Song"],
@@ -196,22 +196,22 @@ test("numbers given by hand place a file by them alone, or say why they cannot",
     const made = file(id, `/music/A/Album/${title}.flac`);
     return { ...made, hints: { ...made.hints, title, disc, track } };
   };
-  const where = (placed: ReturnType<typeof assignTracks>, id: string) => {
+  const where = (placed: Awaited<ReturnType<typeof assignTracks>>, id: string) => {
     const result = placed.get(id)!;
     return "track" in result ? `${result.track.disc}-${result.track.position}` : result.error;
   };
   // Two files that both claim disc 1, track 2: the one renumbered by hand goes where it was told,
   // even though its title fits disc 1, track 2 better, and the other keeps its place.
   const both = [hand("a", "Song", 1, 2), hand("b", "Song", 2, 2)];
-  const placed = assignTracks(both, album, new Set(["b"]));
+  const placed = await assignTracks(both, album, new Set(["b"]));
   assert.equal(where(placed, "b"), "2-2");
   assert.equal(where(placed, "a"), "1-2");
   // Without the hand-given numbers, the title would have been weighed first.
   const titled = [hand("c", "Intro", 2, 2)];
-  assert.equal(where(assignTracks(titled, album), "c"), "1-1");
-  assert.equal(where(assignTracks(titled, album, new Set(["c"])), "c"), "2-2");
+  assert.equal(where(await assignTracks(titled, album), "c"), "1-1");
+  assert.equal(where(await assignTracks(titled, album, new Set(["c"])), "c"), "2-2");
   // Numbers that fit no track, or that two files were given, are refused with the reason.
-  const wrong = assignTracks(
+  const wrong = await assignTracks(
     [hand("d", "X", 3, 1), hand("e", "Y", null, 1), hand("f", "Intro", 1, 1), hand("g", "Z", 1, 1)],
     album,
     new Set(["d", "e", "f", "g"]),
@@ -221,7 +221,7 @@ test("numbers given by hand place a file by them alone, or say why they cannot",
   assert.equal(where(wrong, "f"), "1-1");
   assert.equal(where(wrong, "g"), "Another file is already disc 1, track 1.");
   const single = release("s", [[1, 1, "Only"]]);
-  const one = assignTracks([hand("h", "Only", 2, 1), hand("i", "Only", null, 4)], single, new Set(["h", "i"]));
+  const one = await assignTracks([hand("h", "Only", 2, 1), hand("i", "Only", null, 4)], single, new Set(["h", "i"]));
   assert.equal(where(one, "h"), "This release has one disc. Leave the disc empty.");
   assert.equal(where(one, "i"), "This release has no track 4.");
 });
@@ -260,4 +260,42 @@ test("a music template needs the track number and title in its filename", () => 
     "The filename must include {title}.",
   ]);
   assert.throws(() => renderTrack("{title}", release("r", [[1, 1, "x"]]), release("r", [[1, 1, "x"]]).tracks[0]!), /\{track\}/);
+});
+
+test("placing many files gives way to other work, and long titles do not hold it up", async () => {
+  const long = (i: number) => `${i} ${"abcdefghij klmnopqrs ".repeat(24)}`.slice(0, 500);
+  const count = 200;
+  const album = release("r", Array.from({ length: count }, (_, i) => [1, i + 1, i % 2 ? long(i) : `Song number ${i}`]));
+  const files = Array.from({ length: count }, (_, i) => {
+    const made = file(String(i), `/music/A/Album/${i}.flac`);
+    return { ...made, hints: { ...made.hints, title: i % 2 ? long(count - i) : `Tune ${i} of the lot`, disc: null, track: null } };
+  });
+  let last = performance.now();
+  let worst = 0;
+  const timer = setInterval(() => {
+    worst = Math.max(worst, performance.now() - last);
+    last = performance.now();
+  }, 1);
+  await assignTracks(files, album);
+  clearInterval(timer);
+  // The budget is 100 ms; a busy test machine is given more.
+  assert.ok(worst > 0 && worst < 300, `held up for ${Math.round(worst)} ms`);
+});
+
+test("titles alike are placed best fit first, and files of one title take its tracks in order", async () => {
+  const album = release("r", [
+    [1, 1, "Untitled"],
+    [1, 2, "Polyethylene"],
+    [1, 3, "Untitled"],
+  ]);
+  const bare = (id: string, title: string): TrackFile => {
+    const made = file(id, `/music/A/Album/${id}.flac`);
+    return { ...made, hints: { ...made.hints, title, disc: null, track: null } };
+  };
+  const placed = await assignTracks([bare("a", "Untitled"), bare("typo", "Polyethylen"), bare("b", "untitled"), bare("exact", "Polyethylene"), bare("c", "Untitled")], album);
+  const where = (id: string) => {
+    const result = placed.get(id)!;
+    return "track" in result ? result.track.position : null;
+  };
+  assert.deepEqual(["a", "b", "c", "exact", "typo"].map(where), [1, 3, null, 2, null]);
 });

@@ -1121,7 +1121,7 @@ export class Session {
     let release: Release | null = null;
     try {
       release = await this.providers.release(String(candidate.id));
-      const placed = assignTracks(
+      const placed = await assignTracks(
         files.flatMap((file) => (file.track ? [{ id: file.id, path: file.path, hints: file.track }] : [])),
         release,
         new Set(group.fileIds.filter((id) => this.editedTracks.has(id))),

@@ -534,3 +534,15 @@ test("a cover that only moves is noted as moved, in every kind of file, and both
     assert.deepEqual(await planTagEdit(bufferSource(tagged), PARANOID, true), { kind: "unchanged" }, name);
   }
 });
+
+test("a file made of thousands of tiny fields, frames or items is left alone, without working through them", async () => {
+  const empty = Array.from({ length: 5000 }, () => "");
+  const files: [string, Uint8Array][] = [
+    ["FLAC", flac(comments(empty), padding(2048))],
+    ["ID3", mp3(3, Array.from({ length: 5000 }, () => frame(3, "TXXX", new Uint8Array(1))), 2048)],
+    ["M4A", m4a(atom("moov", MOOV_HEAD, udta(ilst(...Array.from({ length: 5000 }, () => atom("----"))), atom("free", filled(2048, 0)))))],
+    ["Opus", ogg([[opusHead], [opusTags(empty, filled(2048, 0))], [AUDIO]])],
+  ];
+  for (const [name, file] of files)
+    assert.deepEqual(await planTagEdit(bufferSource(file), PARANOID, true), { kind: "skip", reason: "form" }, name);
+});

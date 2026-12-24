@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { CatalogueClient } from "../core/catalogueClient.ts";
 import type { Fetcher } from "../core/catalogueClient.ts";
 import { coverArtOf, MusicBrainzSource } from "../core/musicbrainz.ts";
+import { readSavedQueue } from "../core/savedQueue.ts";
 import type { AnswerStore } from "../core/types.ts";
 
 const RELEASE = "0a9c3b6e-1c2d-4e5f-8a7b-123456789abc";
@@ -235,4 +236,38 @@ test("answers kept between runs are used before MusicBrainz is asked, each for a
   kept.clear();
   await assert.rejects(source(async () => new Response("", { status: 503 }), [], store).release(RELEASE), /busy/);
   assert.equal(kept.size, 0);
+});
+
+test("text loses what does not show, credits and formats have a longest length, and the album can be saved", async () => {
+  const mb = source(async () =>
+    Response.json({
+      id: RELEASE,
+      title: "Al\u202ebum\u0000 One\u0007",
+      "artist-credit": [{ name: "A", joinphrase: " & ".repeat(5000) }, { name: "B", joinphrase: 7 }],
+      media: Array.from({ length: 50 }, (_, i) => ({
+        position: i + 1,
+        format: `${"Format ".repeat(20)}${i}`,
+        "track-count": 999,
+        tracks: [{ id: track(i + 1), position: 1, title: "One\u0000Two", "artist-credit": [{ name: "Guest", joinphrase: "\u0000 feat. " }, { name: "Other" }] }],
+      })),
+    }),
+  );
+  const found = await mb.release(RELEASE);
+  assert.equal(found.title, "Album One");
+  assert.equal(found.tracks[0]!.title, "One Two");
+  assert.equal(found.tracks[0]!.artist, "Guest feat. Other");
+  assert.ok(found.artist.length <= 500 && found.artist.startsWith("A & "));
+  assert.ok(found.format.length <= 500);
+  // A search's candidate adds up its media, and what is confirmed is read back at the next start.
+  const search = source(async () =>
+    Response.json({ releases: [{ id: RELEASE, title: "Album", "artist-credit": [{ name: "A", joinphrase: "x".repeat(6000) }], media: Array.from({ length: 50 }, () => ({ "track-count": 999 })) }] }),
+  );
+  const [{ artist, format, country, trackCount, disambiguation, date }] = (await search.search({ album: "Album" })) as [Awaited<ReturnType<typeof search.search>>[number]];
+  assert.equal(trackCount, 9999);
+  const group = {
+    key: "k", kind: "music", anime: false, parsedTitle: "Album", query: "Album", year: null, numbering: "tmdb",
+    files: [{ path: "/m/1.mp3", root: "/m", size: 1 }],
+    match: { ordering: null, keepNumbers: false, candidate: { provider: "musicbrainz", kind: "music", id: RELEASE, title: "Album", year: null, overview: "", album: { artist, format, country, trackCount, disambiguation, date } } },
+  };
+  assert.equal(readSavedQueue({ version: 1, savedAt: new Date().toISOString(), groups: [group], skipped: [] }).groups.length, 1);
 });

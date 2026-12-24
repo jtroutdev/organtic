@@ -4,7 +4,9 @@
  * names are rendered in `core/naming.ts`. Like `core/plan.ts` it imports nothing from Node, so the browser preview can
  * use it too.
  */
-import { normalizeTitle, titleSimilarity } from "./parse.ts";
+import { givingWay } from "./giveWay.ts";
+import { normalizedSimilarity, normalizeTitle, titleSimilarity } from "./parse.ts";
+import { parentOf } from "./paths.ts";
 import type { AudioTags } from "./tags.ts";
 import type { ParsedName } from "./types.ts";
 
@@ -94,7 +96,6 @@ const DISC_FOLDER = /^(?:cd|dis[ck])\s*[-_.]?\s*(\d{1,2})\b/i;
 const VARIOUS = "Various Artists";
 
 const segmentsOf = (path: string) => path.split(/[\\/]+/).filter(Boolean);
-const folderOf = (path: string) => path.replace(/[\\/]?[^\\/]*$/, "");
 const stemOf = (name: string) => name.replace(/\.[^.]+$/, "");
 const tidy = (text: string) =>
   text
@@ -173,13 +174,13 @@ export function trackHints(path: string, root: string, tags: AudioTags): TrackHi
   // The import's own folder counts, so importing one album folder still reads its name.
   const inside = segments.slice(Math.max(0, rootSegments.length - 1));
   const fileName = inside.pop() ?? "";
-  let albumFolder = folderOf(path);
+  let albumFolder = parentOf(path);
   let folderDisc: number | undefined;
   const parent = inside.at(-1);
   if (parent && DISC_FOLDER.test(parent)) {
     folderDisc = Number(DISC_FOLDER.exec(parent)![1]);
     inside.pop();
-    albumFolder = folderOf(albumFolder);
+    albumFolder = parentOf(albumFolder);
   }
   const fromFolder = inside.length ? albumFolderHints(inside.at(-1)!) : {};
   const artistFolder = inside.length > 1 ? tidy(inside.at(-2)!) : undefined;
@@ -217,7 +218,7 @@ export function groupAlbums(files: TrackFile[]): AlbumGroup[] {
   >();
   for (const { id, path, hints } of files) {
     const album = hints.album ? normalizeTitle(hints.album) : "";
-    const inDiscFolder = folderOf(path) !== hints.albumFolder;
+    const inDiscFolder = parentOf(path) !== hints.albumFolder;
     const key = !album
       ? `album:?:${id}`
       : inDiscFolder
@@ -333,28 +334,41 @@ export function trackNumberErrors(numbers: { disc?: unknown; track?: unknown }):
   };
 }
 
+/** Things by their title as `normalizeTitle` gives it, in the order they came. */
+async function byTitle<T>(things: T[], title: (thing: T) => string, pause: () => Promise<void>) {
+  const found = new Map<string, T[]>();
+  for (const thing of things) {
+    const name = normalizeTitle(title(thing));
+    const same = found.get(name);
+    if (same) same.push(thing);
+    else found.set(name, [thing]);
+    await pause();
+  }
+  return found;
+}
+
 /**
  * Which track of the release each file is. A file whose numbers were given by hand (`byHand`)
  * is placed by them first and by nothing else. The rest are placed by disc and track number
  * when the title agrees, then by title alone, then by numbers alone; a file that fits no track
  * still free is given the reason instead. Numbers read from tags are trusted last because
- * another edition of an album can number the same songs differently.
+ * another edition of an album can number the same songs differently. Titles come from files and
+ * can be many and long, so this gives way to other work as it goes.
  */
-export function assignTracks(
+export async function assignTracks(
   files: TrackFile[],
   release: Release,
   byHand: ReadonlySet<string> = new Set(),
-): Map<string, TrackAssignment> {
+): Promise<Map<string, TrackAssignment>> {
+  const pause = givingWay();
   const result = new Map<string, TrackAssignment>();
   const free = new Set(release.tracks);
   const single = release.discCount <= 1;
+  const numbered = Map.groupBy(release.tracks, (track) => track.position);
   const byNumber = (hints: TrackHints) => {
     if (hints.track === null) return undefined;
-    const matches = release.tracks.filter(
-      (track) =>
-        track.position === hints.track &&
-        (hints.disc === null ? single || release.tracks.filter((t) => t.position === hints.track).length === 1 : track.disc === hints.disc),
-    );
+    const position = numbered.get(hints.track) ?? [];
+    const matches = hints.disc === null ? position : position.filter((track) => track.disc === hints.disc);
     return matches.length === 1 ? matches[0] : undefined;
   };
   const take = (file: TrackFile, track: ReleaseTrack) => {
@@ -383,22 +397,40 @@ export function assignTracks(
   for (const file of waiting()) {
     const track = byNumber(file.hints);
     if (track && free.has(track) && titleSimilarity(file.hints.title, track.title) >= 0.5) take(file, track);
+    await pause();
   }
-  // Title alone, best fits first.
-  const pairs = waiting()
-    .flatMap((file) =>
-      [...free].map((track) => ({ file, track, score: titleSimilarity(file.hints.title, track.title) })),
-    )
-    .filter((pair) => pair.score >= 0.8)
-    .sort((a, b) => b.score - a.score);
-  for (const { file, track, score } of pairs) {
-    if (result.has(file.id) || !free.has(track)) continue;
-    // Two tracks of the same name (a reprise, a remix) are told apart by the file's number.
-    const tie = pairs.find(
-      (other) => other.file === file && other.track !== track && other.score === score && free.has(other.track),
-    );
-    const preferred = tie && byNumber(file.hints) === tie.track ? tie.track : track;
-    take(file, preferred);
+  // Title alone, best fits first, then in the files' and the tracks' own order. Each title is
+  // compared once, however many files or tracks bear it.
+  const bearers = await byTitle(waiting(), (file) => file.hints.title, pause);
+  const tracks = await byTitle([...free], (track) => track.title, pause);
+  // For each score, the files' titles that reach it and the tracks each reaches it with.
+  const levels = new Map<number, Map<string, ReleaseTrack[][]>>();
+  for (const title of bearers.keys())
+    for (const [name, named] of tracks) {
+      const score = normalizedSimilarity(title, name, 0.8);
+      if (score >= 0.8) {
+        const level = levels.get(score) ?? new Map<string, ReleaseTrack[][]>();
+        const fits = level.get(title);
+        if (fits) fits.push(named);
+        else level.set(title, [named]);
+        levels.set(score, level);
+      }
+      await pause();
+    }
+  const place = new Map(release.tracks.map((track, index) => [track, index]));
+  const turn = new Map(files.map((file, index) => [file, index]));
+  for (const [, level] of [...levels].sort(([a], [b]) => b - a)) {
+    const reaching = [...level].flatMap(([title, fits]) => bearers.get(title)!.map((file) => ({ file, fits })));
+    for (const { file, fits } of reaching.sort((a, b) => turn.get(a.file)! - turn.get(b.file)!)) {
+      await pause();
+      if (result.has(file.id)) continue;
+      let first: ReleaseTrack | undefined;
+      for (const named of fits) {
+        while (named.length && !free.has(named[0]!)) named.shift();
+        if (named.length && (!first || place.get(named[0]!)! < place.get(first)!)) first = named[0];
+      }
+      if (first) take(file, first);
+    }
   }
   // Numbers alone.
   for (const file of waiting()) {
