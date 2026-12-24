@@ -192,6 +192,9 @@ async function run(library: Library, base: string) {
       const start = performance.now();
       const value = await work();
       const elapsed = performance.now() - start;
+      // A hold-up is only seen by a sample taken after it, so let one be taken before stopping:
+      // otherwise work that ran in one piece until the end would read as no hold-up at all.
+      await new Promise((resolve) => setTimeout(resolve, 30));
       delay.disable();
       return { value, elapsed, blocked: delay.max / 1e6 };
     };
