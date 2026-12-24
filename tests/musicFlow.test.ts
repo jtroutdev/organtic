@@ -793,6 +793,100 @@ test("a track whose tags the batch left alone does not stop undo", async (t) => 
   assert.deepEqual(await fs.readFile(source), edited);
 });
 
+/** An MP3 with its text, then a cover, then padding, as Picard leaves one. */
+function mp3(title: string, track: number, cover: number) {
+  const size = (value: number) => [value >>> 24, (value >>> 16) & 255, (value >>> 8) & 255, value & 255];
+  const frame = (id: string, ...data: Buffer[]) => {
+    const body = Buffer.concat(data);
+    return Buffer.concat([Buffer.from(id), Buffer.from([...size(body.length), 0, 0]), body]);
+  };
+  const text = (id: string, value: string) => frame(id, Buffer.from(`\0${value}`, "latin1"));
+  const body = Buffer.concat([
+    ...[["TPE1", "Radiohead"], ["TPE2", "Radiohead"], ["TALB", "OK Computer"], ["TIT2", title], ["TRCK", String(track)]].map(([id, value]) => text(id!, value!)),
+    frame("APIC", Buffer.from("\0image/jpeg\0\x03\0", "latin1"), Buffer.from(Uint8Array.from({ length: cover }, (_, i) => (Math.imul(i + track, 2654435761) >>> 13) & 255))),
+    Buffer.alloc(2048),
+  ]);
+  const length = [21, 14, 7, 0].map((shift) => (body.length >> shift) & 127);
+  return Buffer.concat([Buffer.from("ID3\x03\0\0", "latin1"), Buffer.from(length), body, Buffer.alloc(400, 0xff)]);
+}
+
+/**
+ * Makes one write of many bytes fail half-way, as a disk that gives out does: the first half is
+ * on the disk. Two tracks with covers make four in a batch: each one's old bytes, then its new.
+ */
+async function failWrite(t: TestContext, nth: number) {
+  const handle = await fs.open(process.execPath, "r");
+  const proto = Object.getPrototypeOf(handle) as { write: (this: unknown, ...args: unknown[]) => Promise<unknown> };
+  await handle.close();
+  const { write } = proto;
+  let large = 0;
+  return t.mock.method(proto, "write", async function (this: unknown, data: unknown, from: number, length: number, at: number) {
+    if (!(data instanceof Uint8Array) || length < 50_000 || ++large !== nth) return write.call(this, data, from, length, at);
+    await write.call(this, data, from, length >> 1, at);
+    throw Object.assign(new Error("EIO: i/o error, write"), { code: "EIO" });
+  });
+}
+
+test("covers are not copied into the record, and a write cut off part-way, in the batch or its undo, loses none of them", async (t) => {
+  const files = { "Downloads/Rip/01.mp3": mp3("airbag", 1, 200_000), "Downloads/Rip/02.mp3": mp3("PA", 2, 200_000) };
+  const start = async () => {
+    const made = await setup(t, files, { root: "Downloads", settings: { tags: true } });
+    made.session.confirm(made.album().key);
+    const preview = await made.session.preview();
+    assert.equal(preview.counts.tags, 2);
+    return { ...made, preview };
+  };
+  const back = async (dir: string) => {
+    for (const [name, bytes] of Object.entries(files)) assert.ok(bytes.equals(await fs.readFile(path.join(dir, name))), name);
+  };
+  // No write fails, then each of the four in turn.
+  for (const nth of [0, 1, 2, 3, 4]) {
+    const { dir, session, journals, preview } = await start();
+    const failing = await failWrite(t, nth);
+    const result = await session.apply(preview.id);
+    failing.mock.restore();
+    assert.equal(!!result.stopped, nth > 0, `write ${nth}: ${result.stopped}`);
+    const record = path.join(journals, `${result.id}.jsonl`);
+    assert.equal(JSON.parse((await fs.readFile(record, "utf8")).split("\n")[0]!).version, 3);
+    assert.ok((await fs.stat(record)).size < 40_000);
+    // The old bytes are kept beside the record only while a write is unfinished.
+    assert.equal((await fs.readdir(journals)).includes(`${result.id}.tags`), nth > 0);
+    if (!nth) assert.equal((await tagsAt(path.join(dir, "Downloads", ALBUM_DIR, "02 - Paranoid Android.mp3"))).releaseId, STANDARD);
+    await undoBatch(result.id, journals);
+    await back(dir);
+    assert.ok(!(await fs.readdir(journals)).includes(`${result.id}.tags`));
+  }
+  for (const nth of [1, 2, 3, 4]) {
+    const { dir, session, journals, preview } = await start();
+    const { id } = await session.apply(preview.id);
+    const failing = await failWrite(t, nth);
+    await assert.rejects(undoBatch(id, journals), /i\/o error|EIO/);
+    failing.mock.restore();
+    await undoBatch(id, journals);
+    await back(dir);
+  }
+});
+
+test("a moved cover edited after the batch, or a cut-off write without its kept bytes, stops undo", async (t) => {
+  for (const cut of [false, true]) {
+    const { dir, session, journals, album } = await setup(t, { "Downloads/Rip/01.mp3": mp3("airbag", 1, 200_000) }, { root: "Downloads", settings: { tags: true } });
+    session.confirm(album().key);
+    const preview = await session.preview();
+    const failing = cut ? await failWrite(t, 2) : null;
+    const { id } = await session.apply(preview.id);
+    failing?.mock.restore();
+    const target = path.join(dir, "Downloads", ALBUM_DIR, "01 - Airbag.mp3");
+    const now = await fs.readFile(target);
+    if (cut) await fs.rm(path.join(journals, `${id}.tags`));
+    else {
+      now[100_000]! ^= 1;
+      await fs.writeFile(target, now);
+    }
+    await assert.rejects(undoBatch(id, journals), /Tags changed since the batch/);
+    assert.ok(now.equals(await fs.readFile(target)), "nothing is written over");
+  }
+});
+
 test("undo leaves the tags of a track that has gained another name, puts its own name back and says so", async (t) => {
   const { dir, result, target, journals, files } = await taggedAlbum(t);
   const other = path.join(dir, "seeding.flac");

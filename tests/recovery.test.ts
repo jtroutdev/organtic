@@ -331,7 +331,7 @@ test("the plan record carries the journal format, and a record without one is re
   const [first] = await linesOf(lib.journal);
   // A batch without tags keeps the first format, so builds from before tags can still undo it.
   assert.equal(JSON.parse(first!).version, 1);
-  assert.equal(JOURNAL_VERSION, 2);
+  assert.equal(JOURNAL_VERSION, 3);
   // Journals written before the version existed.
   const old = await stoppedAfter(t, 2);
   assert.equal(JSON.parse((await linesOf(old.journal))[0]!).version, undefined);

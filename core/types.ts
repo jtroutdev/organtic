@@ -168,7 +168,21 @@ export interface TagOperation {
   type: "tag";
   target: string;
   fingerprint: Fingerprint;
-  ranges: { at: number; before: string; after: string }[];
+  ranges: { at: number; before: string; after: string; shift?: Shift }[];
+}
+
+/**
+ * Long stretches of a range that the edit moves and does not change, a cover above all. They are
+ * recorded by where they go: the range's `before` and `after` then hold only the bytes outside
+ * them, in order, and either side of the range can be worked out from the other.
+ */
+export interface Shift {
+  /** The bytes the range covers in the file. */
+  length: number;
+  /** In order, with places counted from the start of the range. */
+  runs: { from: number; to: number; length: number }[];
+  /** SHA-256 of the whole range before and after the edit, in hex. */
+  sums: { before: string; after: string };
 }
 
 export type Operation =

@@ -629,10 +629,11 @@ export async function createPlan(
               type: "tag",
               target,
               fingerprint: fingerprint(stat),
-              ranges: edit.ranges.map(({ at, before, after }) => ({
+              ranges: edit.ranges.map(({ at, before, after, shift }) => ({
                 at,
                 before: toBase64(before),
                 after: toBase64(after),
+                ...(shift ? { shift } : {}),
               })),
             });
             changes.push({ source: null, target, tags: true });
